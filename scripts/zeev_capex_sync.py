@@ -952,7 +952,8 @@ def maybe_skip_for_supabase_health(mode):
 
 def capex_fields(flow_id=None):
     names = list(CAPEX_FIELD_CANDIDATES)
-    for extra in DEFAULT_CAPEX_FIELDS.get(int(flow_id or 0), []):
+    destination_fields = ("coligada2", "unidadeFilial2", "coligadaDeDestino", "filialDeDestino")
+    for extra in (*DEFAULT_CAPEX_FIELDS.get(int(flow_id or 0), []), *destination_fields):
         if norm_key(extra) not in {norm_key(x) for x in names}:
             names.append(extra)
     return names

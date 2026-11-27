@@ -2804,7 +2804,7 @@ textarea.fi::placeholder{color:var(--muted);font-size:14px}
 
       <div style="margin-top:10px">
         <label class="fl">Ticket Raiz <span style="font-size:14px;color:var(--muted);font-weight:400">(investidor interno — opcional)</span></label>
-        <input class="fi mono" id="imp-ticket" placeholder="Ex: TKR-2024-001" style="text-transform:uppercase">
+        <input class="fi mono" id="imp-ticket" placeholder="Ex: TKR-2024-001" style="text-transform:uppercase" onchange="suggestPaymentPayerFromTicket(this,'imp-pag')">
       </div>
 
       </div>
@@ -2995,7 +2995,7 @@ textarea.fi::placeholder{color:var(--muted);font-size:14px}
 
     <div class="frow" style="margin-bottom:4px">
       <label class="fl">Ticket Raiz <span style="font-size:14px;color:var(--muted);font-weight:400">(investidor interno — Raiz / escola)</span></label>
-      <input class="fi mono" id="pm-ticket" placeholder="Ex: TKR-2024-001" style="text-transform:uppercase">
+      <input class="fi mono" id="pm-ticket" placeholder="Ex: TKR-2024-001" style="text-transform:uppercase" onchange="suggestPaymentPayerFromTicket(this,'pm-pag')">
     </div>
 
     <input type="hidden" id="pm-cat" value="outros">
@@ -5241,7 +5241,32 @@ function _defaultPagadorObra(obraAtual){
 function _fillPagSelect(elId, obraAtual, valorSelecionado){
   const el=document.getElementById(elId);if(!el)return;
   const lista=_buildPagadores(obraAtual, valorSelecionado);
-  el.innerHTML=lista.map(f=>`<option ${f===valorSelecionado?'selected':''}>${f}</option>`).join('');
+  el.replaceChildren(...lista.map(f=>new Option(f,f,false,f===valorSelecionado)));
+}
+function paymentPayerFromZeev(z, schools=unidades){
+  if(!z)return '';
+  const clean=v=>String(v||'').replace(/^\s*\d+\s*[-–]\s*/,'').replace(/\s*-?\s*\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\s*$/,'').trim();
+  const branch=clean(capexZeevAnyField(z,['unidadeFilial2','filialDeDestino','unidade / filial de destino']));
+  const company=clean(capexZeevAnyField(z,['coligada2','coligadaDeDestino','coligada de destino']));
+  const label=branch||company;
+  if(!label)return '';
+  const matches=schools.filter(u=>u.nome&&_obraUnitMatchKey(u.nome)===_obraUnitMatchKey(label));
+  return matches.length===1?matches[0].nome:label;
+}
+async function suggestPaymentPayerFromTicket(input, selectId){
+  const match=input.value.trim().match(/^(?:TR\s*#?\s*)?(\d+)$/i);
+  const select=document.getElementById(selectId);
+  if(!match||!select)return;
+  const initial=input.value, payer=select.value, obra=cur;
+  if(payer&&payer!==_defaultPagadorObra(obra))return;
+  try{
+    const {data,error}=await db.from('capex_zeev_solicitacoes').select('raw_fields,campos_extraidos').eq('zeev_instance_id',Number(match[1])).maybeSingle();
+    const suggestion=error?'':paymentPayerFromZeev(data);
+    if(suggestion&&input.value===initial&&select.value===payer&&cur===obra){
+      _fillPagSelect(selectId,obra,suggestion);
+      select.dispatchEvent(new Event('change'));
+    }
+  }catch(e){console.warn('Pagador de destino do TR indisponivel:',e);}
 }
 function _fillContrSelect(elId,cur,val){const el=document.getElementById(elId);if(!el)return;el.innerHTML='<option value="">Sem vínculo de contrato</option>'+(cur?.contratos||[]).filter(c=>c.seq).map(c=>`<option value="${c.seq}">${c.nome_contr||c.forn||'Contrato'}${c.forn?' · '+c.forn:''}</option>`).join('');if(val)el.value=val;}
 
@@ -10374,10 +10399,10 @@ function updateZeevObraDerivedFields(){
   const sel=document.getElementById('zo-obra-id');
   const obra=obras.find(o=>+o.id===+(sel?.value||0));
   const pagValue=document.getElementById('zo-pag')?.value||'';
-  _fillPagSelect('zo-pag',obra,pagValue||_defaultPagadorObra(obra));
+  const source=capexZeevSolicitacoes.find(x=>+x.id===+capexZeevObraApproveId);
+  _fillPagSelect('zo-pag',obra,pagValue||paymentPayerFromZeev(source)||_defaultPagadorObra(obra));
   const hint=document.getElementById('zo-obra-hint');
   if(!hint)return;
-  const source=capexZeevSolicitacoes.find(x=>+x.id===+capexZeevObraApproveId);
   if(source&&capexZeevIsCompra(source)){
     hint.textContent=obra?'Compra na lista de pagamentos · Aguardando TR financeiro':'Selecione a obra da compra.';
     return;
@@ -10408,6 +10433,7 @@ async function openCapexZeevObraApproval(id){
   if(z.status!=='pendente'||z.capex_item_id){toast('Este Ticket Raiz ja foi tratado.');return;}
   capexCaptureZeevReturnState(id);
   capexZeevObraApproveId=+id;
+  document.getElementById('zo-pag').replaceChildren();
   const title=document.getElementById('zo-title');
   if(title)title.textContent='Registrar Ticket Raiz #'+(z.zeev_instance_id||id)+' em obra';
   const ctx=document.getElementById('zo-context');
