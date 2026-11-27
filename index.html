@@ -5261,7 +5261,11 @@ async function suggestPaymentPayerFromTicket(input, selectId){
   if(payer&&payer!==_defaultPagadorObra(obra))return;
   try{
     const {data,error}=await db.from('capex_zeev_solicitacoes').select('raw_fields,campos_extraidos').eq('zeev_instance_id',Number(match[1])).maybeSingle();
-    const suggestion=error?'':paymentPayerFromZeev(data);
+    let suggestion=error?'':paymentPayerFromZeev(data);
+    if(!suggestion){
+      const cached=await db.from('zeev_payment_payer_cache').select('raw_fields').eq('ticket_raiz',Number(match[1])).maybeSingle();
+      if(!cached.error)suggestion=paymentPayerFromZeev(cached.data);
+    }
     if(suggestion&&input.value===initial&&select.value===payer&&cur===obra){
       _fillPagSelect(selectId,obra,suggestion);
       select.dispatchEvent(new Event('change'));
