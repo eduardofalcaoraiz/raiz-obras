@@ -2280,6 +2280,7 @@ textarea.fi::placeholder{color:var(--muted);font-size:14px}
       <div class="phead">
 
         <div><div class="eyebrow" id="o-crumb"></div><h1 id="o-nome"></h1><p id="o-meta"></p></div>
+        <button type="button" class="btn btn-ghost btn-sm" id="o-report-pdf" onclick="downloadObraFinanceReport(this)" title="Baixar os pagamentos dentro da obra em PDF"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg> Relat&#243;rio PDF</button>
 
 
 
@@ -4101,6 +4102,7 @@ textarea.fi::placeholder{color:var(--muted);font-size:14px}
 <link rel="stylesheet" href="scripts/platform-usability.css?v=20261009-faithful">
 <script defer src="scripts/platform-usability.js?v=20260922-1"></script>
 <script defer src="vendor/pdf-lib/pdf-lib.min.js?v=1.17.1"></script>
+<script defer src="scripts/obra-finance-report.js?v=20261130-1"></script>
 <script defer src="scripts/payment-bundle.js?v=20261118-save-performance"></script>
 <script>
 
@@ -13222,6 +13224,32 @@ function editarAditivoFromList(idx){
 
   openAditivoModal(idx);
 
+}
+
+async function downloadObraFinanceReport(button){
+  const o=cur;
+  if(!o||button.disabled)return;
+  button.disabled=true;button.setAttribute('aria-busy','true');
+  try{
+    if(!window.ObraFinanceReport||!window.PDFLib)throw Error('Biblioteca de PDF indisponível.');
+    await ensureObraPaymentHeavyFields({...o,pag:(o.pag||[]).filter(p=>(p.escopoFin||'obra')==='obra')});
+    const marca=obraMarcaNames(o)[0]||(o.marca||'').split(' + ')[0];
+    const url=getBrandLogoUrl(marca);let logo;
+    if(url){try{const r=await fetch(url,{signal:AbortSignal.timeout(5000)});if(r.ok)logo={url,bytes:await r.arrayBuffer()};}catch{}}
+    const contracted=typeof DashboardData!=='undefined'?DashboardData.project(o).contract:contratadoTotal(o);
+    const bytes=await window.ObraFinanceReport.pdf(o,{
+      contracted,date:new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo'}).format(new Date()),logo,color:brandColor(marca),
+      allocations:obj=>PaymentFunding.allocatedPayments(obj),description:p=>paymentReferenceParts(p).ref,
+      fiscal:p=>{const kind=String(p.nfTipo||'');const fiscal=paymentFiscalDocs(p).length>0;
+        if(!fiscal&&/adiantamento|nf a receber/i.test(kind+' '+p.ref))return 'Adiantamento | NF a receber';
+        if(!fiscal&&/orç|orc|cobrar nf/i.test(kind))return 'NF EM BREVE';
+        return paymentNfNumberLabel(p)||(kind==='Sem nota'?'Sem nota':'NF EM BREVE');},
+    },window.PDFLib);
+    const blob=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
+    const a=document.createElement('a');a.href=blob;a.download=(o.nome||'Obra').replace(/[<>:"/\\|?*]/g,'-')+' - Consolidado financeiro.pdf';
+    document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(blob),30000);
+  }catch(e){console.error('Relatório financeiro:',e);toast('Não foi possível gerar o PDF. Atualize a página e tente novamente.');}
+  finally{button.disabled=false;button.removeAttribute('aria-busy');}
 }
 
 function renderObra(){const o=cur,pct=execObra(o);

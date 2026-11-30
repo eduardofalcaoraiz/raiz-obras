@@ -1,0 +1,34 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const report=require('../scripts/obra-finance-report.js');
+const lib=require('../vendor/pdf-lib/pdf-lib.min.js');
+const fixture={nome:'Sá Pereira Recreio',investimento_disponivel:4200000,construtoras:[{seq:1,nome:'WS Soares'}],pag:[
+ {ben:'A',v:100.13,st:'PAGO',pagaEm:'2026-10-14',construtora_seq:1,pagn:'Davelino',ref:'Descrição completa e longa. '.repeat(160)},
+ {ben:'B',v:50,st:'PENDENTE',venc:'2026-11-30',pagn:'JP'},
+ {ben:'EXCLUIR EXTRA',v:80,st:'PAGO',escopoFin:'extra'},
+ {ben:'EXCLUIR CANCELADO',v:22,st:'CANCELADO'},
+]};
+const base={date:'30/11/2026',description:p=>p.ref,fiscal:p=>p.nfNum||'Sem nota',contracted:3700000,color:'#f18b21'};
+const data=report.build(fixture,{...base,allocations:o=>o.pag.flatMap(p=>p.pagn==='Davelino'?[{...p,pagn:'R.E.',v:50.07},{...p,pagn:'JP',v:50.06}]:[p])});
+assert.deepEqual(data.total,{paid:10013,pending:5000});
+assert.equal(data.groups[1][2].pending,0);
+assert.equal(data.groups[2][2].pending,5000);
+assert.deepEqual(data.rows.map(x=>x.ben),['A','B']);
+assert.equal(data.sources.reduce((s,[,v])=>s+v.paid,0),data.total.paid);
+(async()=>{
+ const bytes=await report.pdf(fixture,base,lib);
+ assert.ok((await lib.PDFDocument.load(bytes)).getPageCount()>=2);
+ const real=path.join(__dirname,'..','real-sample.json');
+ if(fs.existsSync(real))for(const o of JSON.parse(fs.readFileSync(real))){
+  const contracted=(o.construtoras||[]).reduce((a,c)=>a+Number(c.valor||0),0)||Number(o.contratado||0);
+  const settings={...base,contracted};const book=report.build(o,settings);
+  assert.ok(book.groups.some(s=>s[1]===Math.round(contracted*100)));
+  assert.ok(book.rows.every(p=>(p.escopoFin||'obra')==='obra'));
+  const pdf=await report.pdf(o,settings,lib);
+  const count=(await lib.PDFDocument.load(pdf)).getPageCount();
+  fs.writeFileSync(path.join(__dirname,'..',`sample-${o.id}.pdf`),pdf);
+  console.log(o.id,o.nome,book.rows.length,book.total,count);
+ }
+ console.log('Obra finance report verified');
+})().catch(e=>{console.error(e);process.exitCode=1;});
