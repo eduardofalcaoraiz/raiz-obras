@@ -22,9 +22,16 @@ assert.equal(data.sources.reduce((s,[,v])=>s+v.paid,0),data.total.paid);
  const real=path.join(__dirname,'..','real-sample.json');
  if(fs.existsSync(real))for(const o of JSON.parse(fs.readFileSync(real))){
   const contracted=(o.construtoras||[]).reduce((a,c)=>a+Number(c.valor||0),0)||Number(o.contratado||0);
-  const settings={...base,contracted};const book=report.build(o,settings);
+  const logoName={5:'assets/brands/colegio-qi-original.png',7:'LOGO DO SÁ PEREIRA.png',16:'LOGO DO MATRIZ EDUCAÇÃO.png'}[o.id];
+  const qiPreview=path.join(__dirname,'..','qa-qi.png');
+  const logoPath=o.id===5&&fs.existsSync(qiPreview)?qiPreview:path.resolve(__dirname,'..','..','..','raiz_obras_reale_state',logoName||'');
+  const logo=fs.existsSync(logoPath)&&logoName?{url:logoName,bytes:fs.readFileSync(logoPath)}:null;
+  const allocations=o=>o.pag.flatMap(p=>p.funding?.length?p.funding.map(f=>({...p,pagn:f.name,v:p.v*f.percent/100})):p);
+  const settings={...base,contracted,logo,allocations,color:{5:'#e5001d',7:'#0080b5',16:'#007988'}[o.id]};const book=report.build(o,settings);
   assert.ok(book.groups.some(s=>s[1]===Math.round(contracted*100)));
   assert.ok(book.rows.every(p=>(p.escopoFin||'obra')==='obra'));
+  if(o.id===5){assert.equal(book.sources.some(([n])=>/^UP /.test(n)),false);assert.equal(book.rows.find(p=>/^AXA /.test(p.ben)).pagaEm,'2026-11-27');}
+  if(o.id===16)assert.equal(book.external,false);
   const pdf=await report.pdf(o,settings,lib);
   const count=(await lib.PDFDocument.load(pdf)).getPageCount();
   fs.writeFileSync(path.join(__dirname,'..',`sample-${o.id}.pdf`),pdf);
