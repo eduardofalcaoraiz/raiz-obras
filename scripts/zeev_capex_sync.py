@@ -1397,15 +1397,22 @@ def instance_fields(instance_id, fields, timeout=90, retries=3):
     for label, fetch_rows in attempts:
         try:
             rows = fetch_rows()
-            target = next((row for row in rows if int(row.get("id") or row.get("instanceId") or 0) == int(instance_id)), (rows[0] if rows else {}))
+            target = next((
+                row for row in rows if isinstance(row, dict)
+                and ticket_id_from_value(row.get("id") or row.get("instanceId")) == int(instance_id)
+            ), None)
             if not target:
+                if rows:
+                    errors.append(f"{label}: resposta sem o TR exato solicitado")
                 continue
-            latest = target or latest
+            latest = target
             found = merge_zeev_fields(found, target.get("formFields") or [])
             has_requested_fields = bool(found) if not fields else any(field_matches(field, fields) for field in found)
             if has_requested_fields:
                 break
             errors.append(f"{label}: resposta sem os formFields solicitados")
+        except ZeevAccessBlocked:
+            raise
         except Exception as exc:
             errors.append(f"{label}: {str(exc)[:450]}")
     requested_fields_missing = bool(fields) and not any(field_matches(field, fields) for field in found)
@@ -1415,6 +1422,8 @@ def instance_fields(instance_id, fields, timeout=90, retries=3):
             latest_all, found_all = instance_fields(instance_id, [], timeout=timeout, retries=max(1, retries - 1))
             latest = latest_all or latest
             found = merge_zeev_fields(found, found_all)
+        except ZeevAccessBlocked:
+            raise
         except Exception as exc:
             fallback_errors.append(f"fallback sem formFieldNames: {str(exc)[:300]}")
         requested_fields_missing = not any(field_matches(field, fields) for field in found)
@@ -1426,6 +1435,8 @@ def instance_fields(instance_id, fields, timeout=90, retries=3):
                     found = merge_zeev_fields(found, found_one)
                     if any(field_matches(field, fields) for field in found):
                         break
+                except ZeevAccessBlocked:
+                    raise
                 except Exception as exc:
                     fallback_errors.append(f"{field_name}: {str(exc)[:220]}")
         if found or latest:
@@ -2031,8 +2042,10 @@ def save_id_sweep_state(cursor, scanned, found, imported, error="", state_id="ze
     }
     try:
         supabase_rest("/zeev_sync_state?on_conflict=id", method="POST", payload=payload, timeout=45, prefer="resolution=merge-duplicates,return=minimal")
+        return True
     except Exception as exc:
         print(json.dumps({"progress": "id-sweep-state-write-error", "stateId": state_id, "error": str(exc)[:300]}, ensure_ascii=False), file=sys.stderr)
+        return False
 
 
 def id_sweep_candidates(limit=None):
@@ -2141,7 +2154,7 @@ def probe_capex_ticket_ids(instance_ids):
     return sorted(out, key=lambda item: order.get(item.get("tr"), 999999))
 
 
-def collect_sweep_candidate_tickets(ids, meta, update_state=True, state_id="zeev-capex-id-sweep", mode_label="id-sweep",
+def collect_sweep_candidate_tickets(ids, meta, state_id="zeev-capex-id-sweep", mode_label="id-sweep",
                                    batch_env="ZEEV_ID_SWEEP_BATCH", pause_env="ZEEV_ID_SWEEP_PAUSE_SECONDS",
                                    runtime_env="ZEEV_ID_SWEEP_MAX_RUNTIME_SECONDS"):
     if not ids:
@@ -2152,7 +2165,8 @@ def collect_sweep_candidate_tickets(ids, meta, update_state=True, state_id="zeev
     scanned = 0
     probed = 0
     errors = []
-    cursor_after = meta.get("nextCursor")
+    cursor_after = None
+    failed = set()
     partial = False
     batch_size = env_int(batch_env, 24, 1, 80)
     pause = float(os.environ.get(pause_env, "0.35") or "0")
@@ -2162,7 +2176,12 @@ def collect_sweep_candidate_tickets(ids, meta, update_state=True, state_id="zeev
         if time.monotonic() - started_at >= max_runtime:
             partial = True
             break
-        cursor_after = max(0, min(candidate_chunk) - 1) if candidate_chunk else cursor_after
+        cursor_candidates = candidate_chunk
+        if meta.get("strategy") == "head-plus-backlog":
+            head_floor = meta["latest"] - meta["head"]
+            cursor_candidates = [tr for tr in candidate_chunk if tr <= head_floor]
+        if cursor_candidates:
+            cursor_after = max(0, min(cursor_candidates) - 1)
         chunk = [tr for tr in candidate_chunk if tr not in existing]
         if not chunk:
             print(json.dumps({
@@ -2181,8 +2200,20 @@ def collect_sweep_candidate_tickets(ids, meta, update_state=True, state_id="zeev
         probed += len(probes)
         scanned += len(chunk)
         capex_ids = [item["tr"] for item in probes if item.get("isCapex")]
-        errors.extend([item for item in probes if not item.get("ok")][: max(0, 20 - len(errors))])
+        unsuccessful = [
+            item for item in probes
+            if not item.get("ok") and not str(item.get("error") or "").partition(" -> HTTP ")[2].startswith("404:")
+        ]
+        failed.update(item["tr"] for item in unsuccessful)
+        failed.update(set(chunk) - {item["tr"] for item in probes})
+        errors.extend(unsuccessful[: max(0, 20 - len(errors))])
         found = sync_ids(capex_ids, allow_non_capex=False, reason="Varredura token por ID CAPEX", rescue_docs=False) if capex_ids else []
+        missing = set(capex_ids) - {ticket.get("zeev_instance_id") for ticket in found}
+        failed.update(missing)
+        errors.extend(
+            {"tr": tr, "error": "CAPEX identificado, mas a leitura completa nao retornou o ticket."}
+            for tr in sorted(missing)[:max(0, 20 - len(errors))]
+        )
         tickets.extend(found)
         print(json.dumps({
             "progress": f"{mode_label}-batch",
@@ -2197,8 +2228,8 @@ def collect_sweep_candidate_tickets(ids, meta, update_state=True, state_id="zeev
         if pause and index * batch_size < len(ids):
             time.sleep(pause)
 
-    if update_state and cursor_after:
-        save_id_sweep_state(cursor_after, scanned, len(tickets), 0, state_id=state_id)
+    if not partial and cursor_after is not None:
+        cursor_after = meta.get("nextCursor")
 
     out = {
         "ok": True,
@@ -2209,18 +2240,43 @@ def collect_sweep_candidate_tickets(ids, meta, update_state=True, state_id="zeev
         "skippedExisting": len(existing),
         "found": len(tickets),
         "ticketIds": [t.get("zeev_instance_id") for t in tickets],
-        "partial": partial,
+        "partial": partial or bool(failed),
+        "retryTicketCount": len(failed),
+        "retryTicketIds": sorted(failed)[:20],
         "errors": errors[:20],
         **meta,
     }
     out["nextCursor"] = cursor_after
+    out["stateId"] = state_id
     out["tickets"] = tickets
     return out
 
 
-def collect_id_sweep_tickets(limit=None, update_state=True):
+def acknowledged_sweep_ingest(ingest_result, submitted_count):
+    if not isinstance(ingest_result, dict) or ingest_result.get("ok") is not True:
+        return False
+    if ingest_result.get("found") != submitted_count:
+        return False
+    inserted, updated = ingest_result.get("new"), ingest_result.get("updated")
+    return all(type(n) is int and n >= 0 for n in (inserted, updated)) and inserted + updated == submitted_count
+
+
+def save_sweep_checkpoint(sweep, ingest_result, submitted_count):
+    """Advance only after a complete acknowledgement of the submitted batch."""
+    if not sweep or not sweep.get("nextCursor") or not sweep.get("stateId"):
+        return False
+    if sweep.get("retryTicketCount") or sweep.get("strategy") == "manual-window":
+        return False
+    if not acknowledged_sweep_ingest(ingest_result, submitted_count):
+        return False
+    return save_id_sweep_state(
+        sweep["nextCursor"], sweep["scanned"], sweep["found"], sweep["found"], state_id=sweep["stateId"],
+    )
+
+
+def collect_id_sweep_tickets(limit=None):
     ids, meta = id_sweep_candidates(limit)
-    return collect_sweep_candidate_tickets(ids, meta, update_state=update_state, state_id="zeev-capex-id-sweep", mode_label="id-sweep")
+    return collect_sweep_candidate_tickets(ids, meta, state_id="zeev-capex-id-sweep", mode_label="id-sweep")
 
 
 def correction_sweep_candidates(limit=None):
@@ -2265,12 +2321,11 @@ def correction_sweep_candidates(limit=None):
     }
 
 
-def collect_correction_sweep_tickets(limit=None, update_state=True):
+def collect_correction_sweep_tickets(limit=None):
     ids, meta = correction_sweep_candidates(limit)
     return collect_sweep_candidate_tickets(
         ids,
         meta,
-        update_state=update_state,
         state_id="zeev-capex-correction-sweep",
         mode_label="correction-sweep",
         batch_env="ZEEV_CORRECTION_SWEEP_BATCH",
@@ -2281,20 +2336,22 @@ def collect_correction_sweep_tickets(limit=None, update_state=True):
 
 def id_sweep_capex():
     limit = env_int("ZEEV_ID_SWEEP_LIMIT", env_int("ZEEV_BACKFILL_LIMIT", 120, 0), 0, 5000)
-    sweep = collect_id_sweep_tickets(limit=limit, update_state=True)
+    sweep = collect_id_sweep_tickets(limit=limit)
     tickets = sweep.pop("tickets", [])
     result = ingest(tickets, notify=os.environ.get("ZEEV_NOTIFY", "false").lower() == "true", backfill_limit=0)
-    sweep["imported"] = len(tickets)
+    sweep["checkpointSaved"] = save_sweep_checkpoint(sweep, result, len(tickets))
+    sweep["imported"] = len(tickets) if acknowledged_sweep_ingest(result, len(tickets)) else 0
     sweep["ingest"] = result
     return sweep
 
 
 def correction_sweep_capex():
     limit = env_int("ZEEV_CORRECTION_SWEEP_LIMIT", env_int("ZEEV_BACKFILL_LIMIT", 120, 0), 0, 5000)
-    sweep = collect_correction_sweep_tickets(limit=limit, update_state=True)
+    sweep = collect_correction_sweep_tickets(limit=limit)
     tickets = sweep.pop("tickets", [])
     result = ingest(tickets, notify=os.environ.get("ZEEV_NOTIFY", "false").lower() == "true", backfill_limit=0)
-    sweep["imported"] = len(tickets)
+    sweep["checkpointSaved"] = save_sweep_checkpoint(sweep, result, len(tickets))
+    sweep["imported"] = len(tickets) if acknowledged_sweep_ingest(result, len(tickets)) else 0
     sweep["ingest"] = result
     return sweep
 
@@ -5354,6 +5411,7 @@ def register_capex_items():
         "targetAno": ano,
         "batchSize": batch_size,
         "inserted": [],
+        "consolidated": [],
         "skipped": [],
         "errors": [],
         "docsAttached": 0,
@@ -5378,11 +5436,32 @@ def register_capex_items():
             retries=0,
         )
 
-    def merge_result(result):
+    def merge_result(chunk, result):
         out["calls"] += 1
-        for key in ("inserted", "skipped", "errors"):
-            if isinstance(result.get(key), list):
-                out[key].extend(result.get(key))
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            out["ok"] = False
+            out["errors"].append({"trs": chunk, "error": "Lote CAPEX sem confirmacao de sucesso."})
+            return
+        accounted = set()
+        for key in ("inserted", "consolidated", "skipped", "errors"):
+            rows = result.get(key)
+            if not isinstance(rows, list):
+                continue
+            out[key].extend(rows)
+            for item in rows:
+                if not isinstance(item, dict):
+                    continue
+                if key == "errors" and (item.get("warning") or item.get("step") == "anexos" or item.get("recoverable")):
+                    continue
+                if key == "errors":
+                    out["ok"] = False
+                tr = ticket_id_from_value(item.get("financeTr") if key == "consolidated" else item.get("tr"))
+                if tr:
+                    accounted.add(tr)
+        unreported = sorted(set(chunk) - accounted)
+        if unreported:
+            out["ok"] = False
+            out["errors"].append({"trs": unreported, "error": "TR sem resultado de cadastro no lote."})
         out["docsAttached"] += int(result.get("docsAttached", 0) or 0)
         if result.get("unidade"):
             out["unidade"] = result.get("unidade")
@@ -5393,7 +5472,7 @@ def register_capex_items():
         if current_file_limit is None:
             current_file_limit = file_limit
         try:
-            merge_result(call_chunk(chunk, current_file_limit))
+            merge_result(chunk, call_chunk(chunk, current_file_limit))
         except Exception as exc:
             msg = str(exc)
             if ("WORKER_RESOURCE_LIMIT" in msg or "HTTP 546" in msg) and len(chunk) > 1:
@@ -5919,6 +5998,8 @@ def main():
     if mode in {"register-capex-items", "register-capex", "capex-items"}:
         result = register_capex_items()
         print(json.dumps(result, ensure_ascii=False))
+        if not result.get("ok"):
+            raise SystemExit(1)
         return
     if mode in {"force-pending-ticket", "force-pending", "pending-ticket"}:
         result = force_pending_ticket()
@@ -6057,13 +6138,13 @@ def main():
                 }
             correction_limit = env_int("ZEEV_INCREMENTAL_CORRECTION_SWEEP_LIMIT", 0, 0, 500)
             if correction_limit and incremental_stage_allowed("correction-sweep", 360):
-                correction_sweep_result = collect_correction_sweep_tickets(limit=correction_limit, update_state=True)
+                correction_sweep_result = collect_correction_sweep_tickets(limit=correction_limit)
                 for ticket in correction_sweep_result.get("tickets", []):
                     merged[ticket["zeev_instance_id"]] = ticket
                 correction_sweep_result = {k: v for k, v in correction_sweep_result.items() if k != "tickets"}
             sweep_limit = env_int("ZEEV_INCREMENTAL_ID_SWEEP_LIMIT", 0, 0, 500)
             if sweep_limit and incremental_stage_allowed("id-sweep", 360):
-                id_sweep_result = collect_id_sweep_tickets(limit=sweep_limit, update_state=True)
+                id_sweep_result = collect_id_sweep_tickets(limit=sweep_limit)
                 for ticket in id_sweep_result.get("tickets", []):
                     merged[ticket["zeev_instance_id"]] = ticket
                 id_sweep_result = {k: v for k, v in id_sweep_result.items() if k != "tickets"}
@@ -6071,6 +6152,9 @@ def main():
     # Data/status scans must stay lightweight. Document discovery and downloads
     # run only in the dedicated rescue modes on the authenticated GitHub runner.
     result = ingest(tickets, notify=notify, backfill_limit=0, skip_document_backfill=True)
+    for sweep in (id_sweep_result, correction_sweep_result):
+        if sweep is not None:
+            sweep["checkpointSaved"] = save_sweep_checkpoint(sweep, result, len(tickets))
     description_repair = None
     auto_description_repair_limit = env_int("ZEEV_AUTO_DESCRIPTION_REPAIR_LIMIT", 0, 0, 20)
     if mode == "incremental" and auto_description_repair_limit and incremental_stage_allowed("finance-description-repair", 150):

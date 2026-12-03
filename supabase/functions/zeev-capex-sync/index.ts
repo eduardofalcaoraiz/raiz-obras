@@ -8010,6 +8010,7 @@ async function consolidateLinkedFinanceCapex(ticket: AnyRecord, unit: AnyRecord,
 
 async function registerCapexItems(input: AnyRecord = {}) {
   const ticketIds = parseTicketIdList(input.ticketIds || input.ticket_ids || input.instanceIds || input.instance_ids || '')
+  const preferredFlow = Number(input.flowId || input.flow_id || 0) || 0
   const unidadeName = String(input.unidadeName || input.targetUnidade || input.target_unidade || input.unidade || input.escola || input.school || '').trim()
   const ano = Number(input.ano || input.targetAno || input.target_ano || input.year || new Date().getFullYear()) || new Date().getFullYear()
   const requestedFileLimit = input.fileLimit ?? input.file_limit ?? 2
@@ -8090,7 +8091,10 @@ async function registerCapexItems(input: AnyRecord = {}) {
       }
       const payload = capexPayloadFromTicket({ ...ticket, zeev_instance_id: ticketId }, unit, ano)
       if (!payload.pedido || payload.pedido === `Ticket Raiz ${ticketId}`) out.errors.push({ tr: ticketId, warning: 'descricao_nao_encontrada_no_zeev' })
-      if (!payload.orcamento) out.errors.push({ tr: ticketId, warning: 'valor_nao_encontrado_no_zeev' })
+      if (!(payload.orcamento > 0)) {
+        out.skipped.push({ tr: ticketId, reason: 'valor_nao_encontrado_no_zeev' })
+        continue
+      }
       const savedRows = await rest('/capex_itens', { method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify([payload]) })
       const saved = Array.isArray(savedRows) ? savedRows[0] : savedRows
       if (!saved?.id) throw new Error('Supabase nao retornou o item CAPEX salvo.')

@@ -104,5 +104,5 @@
   if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;restore();});
  }
  root.addEventListener('popstate',onRoute);root.addEventListener('hashchange',onRoute);
- root.PlatformNav={before,after,restore,replace:()=>commit(true),push:()=>commit(false),rememberHub:value=>{returnHub=value;},reset:()=>{memory.clear();current='';returnHub='';restoring=null;routing=false;navigating=false;revision++;}};
+ root.PlatformNav={before,after,restore,saveScreen,replace:()=>commit(true),push:()=>commit(false),rememberHub:value=>{returnHub=value;},reset:()=>{memory.clear();current='';returnHub='';restoring=null;routing=false;navigating=false;revision++;}};
 })(window);

@@ -26,7 +26,7 @@ async function relatedTicket(id){
  try{const t=await ticket(id);stats.related++;knownLinks.set(id,{id:t.id,requester:requester(t),flow:t.flow,readAt:new Date().toISOString()});return t;}catch(e){if(e.message.includes('HTTP 404'))return null;throw e;}
 }
 async function processTicket(t,reference){if(!/^\d{4,8}$/.test(String(t?.id)))throw Error('Malformed Zeev report');if(!fullTickets.has(String(t.id)))cache.set(String(t.id),t);backlog.delete(String(t.id));stats.read++;
- if(reference.tickets.some(row=>String(row.ticket_raiz)===String(t.id)&&isFinalWithValue(row))){stats.final_skipped=(stats.final_skipped||0)+1;return;}
+ if(terminalKnown.has(String(t.id))){stats.final_skipped=(stats.final_skipped||0)+1;return;}
  if(Number(t.flow?.id)===276){if(!pendingIds)pendingIds=new Set((await all('real_estate_pending','id,ticket_raiz,status')).filter(x=>x.status==='pending').map(x=>x.ticket_raiz));if(pendingIds.delete(String(t.id)))await db('real_estate_pending?ticket_raiz=eq.'+t.id+'&status=eq.pending','PATCH',{status:'superseded',decision_reason:'Subprocesso tecnico de dados bancarios, nao lancamento financeiro'});return;}
  if(fullTickets.has(String(t.id)))t=cache.get(String(t.id));else if(classify(t,reference))t=await ticket(t.id);
  const technicalChildren=new Set((t.instanceTasks||[]).filter(x=>/dados.*bancar|bancar.*dados/i.test(x.task?.name||'')).map(x=>String(x.subprocessId)));

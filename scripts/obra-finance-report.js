@@ -3,8 +3,10 @@
   const money=new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'});
   const cents=x=>Math.round((Number(x)||0)*100);
   const fmt=x=>money.format(x/100);
-  const work=p=>(p.escopoFin||'obra')==='obra'&&!/cancel|exclu/i.test(p.st||'');
-  const paid=p=>p.st==='PAGO';
+  const work=p=>(p.escopoFin||p.escopo_fin||'obra')==='obra'&&!/cancel|exclu|rejeitad|reprovad/i.test(p.st||'');
+  const paid=p=>/^(pago|quitado)$/i.test(String(p.st||'').trim());
+  const paidDate=p=>p.pagaEm||p.paga_em;
+  const supplierLink=p=>[p.contratoSeq,p.contrato_seq].find(v=>v!=null&&String(v).trim()!==''&&String(v)!=='0');
   const summary=rows=>rows.reduce((a,p)=>{a[paid(p)?'paid':'pending']+=cents(p.v);return a;},{paid:0,pending:0});
   const date=d=>/^\d{4}-\d{2}-\d{2}$/.test(d||'')?d.split('-').reverse().join('/'):'-';
   const supplier=s=>String(s||'A definir').replace(/^\d+\s+-\s+/,'').replace(/\s+-\s+\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\s*$/,'').trim();
@@ -14,14 +16,16 @@
     return aliases.find(([re])=>re.test(name))?.[1]||name.replace(/\s+(?:LTDA\.?|S\.?A\.?)$/i,'');
   }
   function build(o,opts={}){
-    const rows=(o.pag||[]).filter(work).sort((a,b)=>Number(paid(b))-Number(paid(a))||((paid(a)?a.pagaEm:a.venc)||'9999').localeCompare((paid(b)?b.pagaEm:b.venc)||'9999'));
+    const rows=(o.pag||[]).filter(work).sort((a,b)=>Number(paid(b))-Number(paid(a))||((paid(a)?paidDate(a):a.venc)||'9999').localeCompare((paid(b)?paidDate(b):b.venc)||'9999'));
     const contracted=cents(opts.contracted), investment=cents(o.investimento_disponivel);
     const total=summary(rows), external=investment>0&&investment!==contracted;
     const contractors=(o.construtoras||[]).filter(c=>c.nome);
     const contractName=contractors.map(c=>shortName(c.nome)).join(' / ')||(o.constr&&o.constr!=='—'?shortName(o.constr):'');
-    const associated=new Set(contractors.filter(c=>c.seq!=null).map(c=>String(c.seq)));
-    const linked=rows.filter(p=>associated.has(String(p.construtora_seq))||opts.contractLinks?.has(String(p.contratoSeq)));
-    const contractScope=linked.length>0||external?linked:rows;
+    const associated=new Set((o.construtoras||[]).filter(c=>c.seq!=null&&String(c.seq)!=='0').map(c=>String(c.seq)));
+    // An explicit supplier contract wins if both links exist on the same payment.
+    const linked=rows.filter(p=>supplierLink(p)!=null?
+      opts.contractLinks?.has(String(supplierLink(p))):associated.has(String(p.construtora_seq)));
+    const contractScope=linked.length>0||associated.size>0||external?linked:rows.filter(p=>supplierLink(p)==null);
     const groups=[];
     if(external)groups.push(['Investimento total',investment,total]);
     if(contracted>0)groups.push([contractors.length>1?'Contratos + aditivos':`Contrato${contractName?' | '+contractName:''}`,contracted,summary(contractScope)]);
@@ -155,7 +159,7 @@
       return actual&&names.length&&!names.includes(actual)?display+'\nPagante: '+actual:display;
     }
     detailed=true;if(data.external)next();
-    const payments=data.rows.map(p=>{const status=paid(p)?(date(p.pagaEm)==='-'?'Pago | data não informada':`Pago em\n${date(p.pagaEm)}`):`Vencimento\n${date(p.venc)}`;
+    const payments=data.rows.map(p=>{const status=paid(p)?(date(paidDate(p))==='-'?'Pago | data não informada':`Pago em\n${date(paidDate(p))}`):`Vencimento\n${date(p.venc)}`;
       return [shortName(p.ben),opts.description(p)||'-',opts.fiscal(p),...(data.external||data.sources.length?[source(p)]:[]),status,fmt(cents(p.v))];});
     const showSource=data.external||data.sources.length;
     table(['Fornecedor','Descrição do pagamento','Documento fiscal',...(showSource?['Investidor / fonte']:[]),'Situação / data','Valor'],showSource?[111,281,113,104,88,93]:[130,348,119,100,93],payments.length?payments:[['-','Nenhum pagamento registrado dentro da obra.','-',...(showSource?['-']:[]),'-','-']],[showSource?5:4]);

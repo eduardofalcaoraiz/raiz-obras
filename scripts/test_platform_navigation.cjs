@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const test = require('node:test');
 const source = fs.readFileSync(require('node:path').join(__dirname, 'platform-navigation.js'), 'utf8');
+const menuSource = fs.readFileSync(require('node:path').join(__dirname, 'platform-menu.js'), 'utf8');
 function setup() {
  const events = {}, frames = [], entries = [{state:null,hash:''}]; let index=0;
  const inputs = {'esc-busca':{value:''},'forn-busca':{value:''}};
@@ -66,6 +67,21 @@ test('CAPEX URL filters win over stored screen and invalid year is discarded',()
 test('real estate entry creates only one history item and records target view',()=>{
  const s=setup();s.c.go('escolas');const length=s.entries.length;s.c.realEstateArea='cantinas';s.c.go('realestate');
  assert.equal(s.entries.length,length+1);assert.equal(s.c.location.hash,'#realestate/sublocacoes');assert.equal(s.c.history.state.view,'realestate');
+});
+test('entering Real Estate from the menu preserves the previous screen before pushing a route',()=>{
+ const s=setup(),{c,inputs,main}=s;
+ c.AccessControl.areaModule=area=>area;
+ c.document.readyState='loading';
+ vm.runInNewContext(menuSource,c);
+ c.go('escolas');s.flush();
+ inputs['esc-busca'].value='Alpha';main.scrollTop=240;
+ c.PlatformMenu.openRealEstate('cantinas');s.flush();
+ assert.equal(c.location.hash,'#realestate/sublocacoes');
+ inputs['esc-busca'].value='';
+ s.jump(-1);
+ assert.equal(c.visible,'escolas');
+ assert.equal(inputs['esc-busca'].value,'Alpha');
+ assert.equal(main.scrollTop,240);
 });
 test('stale scroll frames cannot overwrite a newer destination',()=>{
  const s=setup();s.c.history.replaceState({screen:{scroll:480}},'','#app/escolas');s.c.PlatformNav.restore();

@@ -83,26 +83,28 @@ for (const [id, investment, contract] of [[7,4200000,3700000],[5,9800000,9300000
   const before = JSON.stringify(obra);
   const markup = context.renderObraCard(obra,0);
   assert.match(markup, new RegExp('Investimento total</span>\\s*<strong>DATA:'+investment));
-  assert.match(markup, new RegExp('Contrato construtora\\(s\\) \\+ aditivos</span>\\s*<strong>DATA:'+contract));
-  assert.match(markup, new RegExp('Saldo investimento</span>\\s*<strong>DATA:'+investment));
-  assert.match(markup, new RegExp('Saldo construtora</span>\\s*<strong>DATA:'+contract));
+  assert.match(markup, new RegExp('Contrato \\+ aditivos</span>\\s*<strong>DATA:'+contract));
+  assert.match(markup, new RegExp('Saldo do investimento</span>\\s*<strong[^>]*>DATA:'+investment));
+  assert.match(markup, new RegExp('Saldo do contrato</span>\\s*<strong[^>]*>DATA:'+contract));
   assert.equal(JSON.stringify(obra), before, 'Rendering must not mutate source data');
 }
-for (const [value, expected] of [[null,'N\u00e3o cadastrado'],[undefined,'N\u00e3o cadastrado'],['','N\u00e3o cadastrado'],['invalid','N\u00e3o cadastrado'],[0,'DATA:0'],['4200000','DATA:4200000']]) {
+for (const [value, expected] of [[null,'N\u00e3o definido'],[undefined,'N\u00e3o definido'],['','N\u00e3o definido'],['invalid','N\u00e3o definido'],[0,'N\u00e3o definido'],['4200000','DATA:4200000']]) {
   const markup = context.renderObraCard({id:19,nome:'Test',investimento_disponivel:value,contratado:100},0);
-  assert.ok(markup.includes('Investimento total</span>\n          <strong>'+expected));
+  assert.match(markup,new RegExp('Investimento total</span>\\s*<strong>'+expected+'</strong>'));
 }
-const amended = context.renderObraCard({id:20,nome:'Test',contratado:0,construtoras:[{seq:1,valor:100},{seq:2,valor:200}],aditivos_contrato:[{valor:25}]},0);
-assert.match(amended,/Contrato construtora\(s\) \+ aditivos<\/span>\s*<strong>DATA:325/);
+const amended = context.renderObraCard({id:20,nome:'Test',contratado:0,construtoras:[{seq:1,nome:'Builder A',valor:100},{seq:2,nome:'Builder B',valor:200}],aditivos_contrato:[{valor:25}]},0);
+assert.match(amended,/Contratos \+ aditivos<\/span>\s*<strong>DATA:325/);
 const legacy = context.renderObraCard({id:21,nome:'Test',contratado:400},0);
-assert.match(legacy,/Contrato construtora\(s\) \+ aditivos<\/span>\s*<strong>DATA:400/);
-assert.match(legacy,/Saldo construtora<\/span>\s*<strong>N\u00e3o cadastrado/);
+assert.match(legacy,/Contrato \+ aditivos<\/span>\s*<strong>DATA:400/);
+assert.match(legacy,/Saldo do contrato<\/span>\s*<strong[^>]*>N\u00e3o apurado/);
 function checkBalances(obra, investment, builder) {
   const before = JSON.stringify(obra);
   const markup = context.renderObraCard(obra,0);
-  for (const [label,value] of [['Saldo investimento',investment],['Saldo construtora',builder]]) {
-    const expected = value === null ? 'N\u00e3o cadastrado' : 'DATA:'+value;
-    assert.match(markup,new RegExp(label+'</span>\\s*<strong>'+expected+'</strong>'));
+  const investmentLabel = obra.investimento_disponivel > 0
+    ? (investment < 0 ? 'Acima do investimento' : 'Saldo do investimento') : 'Pago na obra';
+  for (const [label,value] of [[investmentLabel,investment],[(builder < 0 ? 'Acima do contrato' : 'Saldo do contrato'),builder]]) {
+    const expected = value === null ? 'N\u00e3o apurado' : 'DATA:'+Math.abs(value);
+    assert.match(markup,new RegExp(label+'</span>\\s*<strong[^>]*>'+expected+'</strong>'));
   }
   assert.equal(JSON.stringify(obra),before);
 }
@@ -134,7 +136,7 @@ checkBalances({id:32,nome:'Legacy aggregate',contratado:400,investimento_disponi
 checkBalances({id:33,nome:'Missing contract',investimento_disponivel:1000,contratado:0,
   construtoras:[{seq:1,nome:'Builder',valor:0}],pag:[{st:'PAGO',v:50,construtora_seq:1,escopoFin:'obra'}]},950,null);
 checkBalances({id:34,nome:'Missing investment',contratado:100,construtoras:[{seq:1,valor:100}],
-  pag:[{st:'PAGO',v:150,escopoFin:'obra',construtora_seq:1}]},null,-50);
+  pag:[{st:'PAGO',v:150,escopoFin:'obra',construtora_seq:1}]},150,-50);
 checkBalances({id:35,nome:'Multiple builders',investimento_disponivel:500,contratado:0,
   construtoras:[{seq:1,valor:100},{seq:2,valor:200}],aditivos_contrato:[{valor:25}],
   pag:[{st:'PAGO',v:60,escopoFin:'obra',construtora_seq:1},{st:'PAGO',v:80,escopoFin:'obra',construtora_seq:2}]},360,185);

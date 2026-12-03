@@ -250,7 +250,9 @@ def main() -> None:
         manifest_by_brand[str(config["name"])] = item
         print(json.dumps(item, ensure_ascii=False))
 
-    manifest = [manifest_by_brand[str(config["name"])] for config in BRANDS.values()]
+    brand_names = [str(config["name"]) for config in BRANDS.values()]
+    manifest = [manifest_by_brand.pop(name) for name in brand_names if name in manifest_by_brand]
+    manifest.extend(manifest_by_brand.values())
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps({"manifest": str(manifest_path), "reports": len(manifest)}, ensure_ascii=False))
 

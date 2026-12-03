@@ -229,6 +229,8 @@ def build_groups(items: list[dict[str, Any]]) -> dict[str, list[LedgerGroup]]:
             per_unit[row["unidade"]].append(row)
 
     result: dict[str, list[LedgerGroup]] = {unit: [] for unit in UNITS}
+    counted_trs: set[str] = set()
+    pending_links: dict[int, set[str]] = {}
     for unit, rows in per_unit.items():
         by_tr = {row["referencia"]: row for row in rows if row["referencia"]}
         active_rows = [row for row in rows if resolved(row)]
@@ -255,16 +257,7 @@ def build_groups(items: list[dict[str, Any]]) -> dict[str, list[LedgerGroup]]:
             known_financials = {child["referencia"] for child in financials}
             group.external_links = [link for tr, link in explicit_links.items() if tr not in known_financials]
 
-            # A linked financial TR can be classified in another unit. In that
-            # case the financial record remains the value source of truth, so
-            # this purchase/facilities parent must not be counted again here.
-            external_active_links = [
-                link for tr, link in explicit_links.items()
-                if tr not in known_financials and active_finance_link(link)
-            ]
-            if external_active_links and not financials and not parent_tr:
-                consumed.add(row["id"])
-                continue
+            external_active_trs = {link["tr"] for link in group.external_links if active_finance_link(link)}
 
             rateio = (row.get("ticket_raiz_dados") or {}).get("rateio") or {}
             manual = MANUAL_VALUE_OVERRIDES.get(row["referencia"])
@@ -288,10 +281,30 @@ def build_groups(items: list[dict[str, Any]]) -> dict[str, list[LedgerGroup]]:
                 if parent_tr:
                     group.external_links.append({"tr": parent_tr, "tipo": "compra"})
 
+            # Only contributions that stand on their own can replace a parent.
+            if external_active_trs and not financials and not parent_tr:
+                pending_links[row["id"]] = external_active_trs
+            elif financials and not manual and not rateio.get("ativo"):
+                counted_trs.update(child["referencia"] for child in financials if dec(child.get("orcamento")))
+            elif row["referencia"] and group.counted_value:
+                counted_trs.add(row["referencia"])
+
             consumed.add(row["id"])
             result[unit].append(group)
 
-        result[unit].sort(key=lambda group: int(group.tr) if group.tr.isdigit() else 10**12)
+    for unit, groups in result.items():
+        kept = []
+        for group in groups:
+            linked_trs = pending_links.get(group.root["id"])
+            if linked_trs:
+                if linked_trs <= counted_trs:
+                    continue
+                if linked_trs & counted_trs:
+                    group.warning = "Vínculo financeiro parcial; mantido o valor do TR raiz com possível duplicidade."
+                else:
+                    group.warning = "Financeiros vinculados não confirmados; mantido o valor do TR raiz."
+            kept.append(group)
+        result[unit] = sorted(kept, key=lambda group: int(group.tr) if group.tr.isdigit() else 10**12)
     return result
 
 

@@ -40,6 +40,18 @@ test('due retries recover, backoff retries wait, active tickets precede history'
 test('short and empty pages reset cursor for next pass',async()=>{
  for(const ids of [[],['9999']]){const f=fixture(ids,'9000');assert.equal((await refreshApproved(f.args)).refreshed,ids.length);assert.deepEqual(f.saved.at(-1),{name:'approved-refresh',value:{after:'',retries:[]}});}
 });
+test('a recovery pass does not reread recently refreshed tickets',async()=>{
+ const f=fixture(['1000','1001','1002','1003']);
+ f.args.now=()=>Date.parse('2026-12-03T12:00:00Z');
+ const [freshActive,freshOther,old,invalid]=f.args.reference.tickets;
+ Object.assign(freshActive,{status:'Em andamento',sincronizado_em:'2026-12-03T11:55:00Z'});
+ Object.assign(freshOther,{status:'Em analise',sincronizado_em:'2026-12-02T13:00:00Z'});
+ old.sincronizado_em='2026-12-02T12:00:00Z';
+ invalid.sincronizado_em='unexpected';
+ const result=await refreshApproved(f.args);
+ assert.equal(result.refreshed,2);
+ assert.deepEqual(f.reads,['1002','1003']);
+});
 test('fetch and ingestion failures are isolated and durably queued',async()=>{
  for(const mode of ['fetch','ingest']){
   const f=fixture(['1000','1001','1002']);

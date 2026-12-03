@@ -30,6 +30,31 @@ class GatewayBlockTests(unittest.TestCase):
         for url in [sync.ZEEV_BASE_URL + '.evil.test/api', sync.ZEEV_BASE_URL + ':8443/api', sync.ZEEV_BASE_URL.replace('https:', 'http:')]:
             self.assertFalse(sync.same_api_origin(url, sync.ZEEV_BASE_URL))
 
+    def test_ticket_lookup_never_uses_the_first_unrelated_result(self):
+        wrong = {"id": 245001, "formFields": [{"name": "valorTotal", "value": "99"}]}
+        exact = {"id": 245002, "formFields": [{"name": "valorTotal", "value": "10"}]}
+        with mock.patch.object(sync, 'report_instance', return_value=[wrong]), mock.patch.object(
+            sync, 'request_json', return_value=exact
+        ):
+            row, fields = sync.instance_fields(245002, ["valorTotal"])
+        self.assertEqual(row["id"], 245002)
+        self.assertEqual([field["value"] for field in fields], ["10"])
+
+    def test_wrong_identity_does_not_become_an_empty_success(self):
+        with mock.patch.object(sync, 'report_instance', return_value=[{"id": 245001}]), mock.patch.object(
+            sync, 'report_instance_get', return_value=[]
+        ), mock.patch.object(sync, 'request_json', return_value={"id": 245003}):
+            with self.assertRaisesRegex(RuntimeError, "TR exato"):
+                sync.instance_fields(245002, [])
+
+    def test_ticket_lookup_stops_after_gateway_denial(self):
+        with mock.patch.object(sync, 'report_instance', side_effect=sync.ZeevAccessBlocked("blocked")) as report, \
+             mock.patch.object(sync, 'request_json') as direct:
+            with self.assertRaises(sync.ZeevAccessBlocked):
+                sync.instance_fields(245002, ["valorTotal"])
+        report.assert_called_once()
+        direct.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

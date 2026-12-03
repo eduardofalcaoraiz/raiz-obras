@@ -1,6 +1,7 @@
 'use strict';
 const {classify}=require('./real-estate-discovery.cjs');
 const BATCH_SIZE=1000;
+const REFRESH_INTERVAL=24*60*60*1000;
 function isFinalWithValue(t){
  const status=String(t?.status||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
  return /^(finalizado|concluido|fechado|encerrado|cancelado)/.test(status)&&Number.isFinite(Number(t?.valor_total))&&Number(t.valor_total)>0;
@@ -15,12 +16,14 @@ async function refreshApproved({db,ticket,saveState,reference,env=process.env,no
  const known=new Map(reference.tickets.filter(t=>!isFinalWithValue(t)).map(t=>[String(t.ticket_raiz),t]));
  const retries=new Map((state.retries||[]).filter(r=>known.has(r.id)).map(r=>[r.id,r]));
  const due=[...retries.values()].filter(r=>r.next<=now()).sort((a,b)=>a.next-b.next).slice(0,Math.min(40,limit)).map(r=>r.id);
+ const cutoff=now()-REFRESH_INTERVAL;
+ const needsRefresh=t=>{const last=Date.parse(t.sincronizado_em||'');return !Number.isFinite(last)||last<=cutoff;};
  // Rotate only unfinished or incomplete tickets; never revisit final valued ones.
- const active=[...known.values()].filter(t=>t.status==='Em andamento'&&(!t.sincronizado_em||now()-Date.parse(t.sincronizado_em)>=86400000)&&!retries.has(String(t.ticket_raiz)))
+ const active=[...known.values()].filter(t=>t.status==='Em andamento'&&needsRefresh(t)&&!retries.has(String(t.ticket_raiz)))
   .sort((a,b)=>String(a.sincronizado_em||'').localeCompare(String(b.sincronizado_em||''))||String(a.ticket_raiz).localeCompare(String(b.ticket_raiz)))
   .slice(0,Math.floor((limit-due.length)*0.7)).map(t=>String(t.ticket_raiz));
  const priority=new Set([...due,...active]);
- const rotation=[...known.keys()].sort().filter(id=>id>after);
+ const rotation=[...known.entries()].filter(([id,t])=>id>after&&needsRefresh(t)).map(([id])=>id).sort();
  const result={attempted:0,refreshed:0,failed:0,retries_pending:0,time_limited:false};
  const persist=()=>saveState('approved-refresh',{after,retries:[...retries.values()]},deadline+30000);
  async function one(id){

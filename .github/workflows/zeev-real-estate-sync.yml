@@ -24,6 +24,8 @@ jobs:
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
           git checkout --detach FETCH_HEAD
+      - name: Validate Real Estate sync safeguards
+        run: node --test tests/real-estate-approved-refresh.test.cjs tests/real-estate-cloud.test.cjs tests/real-estate-discovery.test.cjs scripts/real-estate-polling.test.cjs scripts/test_real_estate_discovery.cjs
       - name: Discover Real Estate candidates for approval
         env:
           ZEEV_TOKEN: ${{ secrets.ZEEV_TOKEN }}

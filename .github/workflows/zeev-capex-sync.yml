@@ -102,8 +102,8 @@ jobs:
       - name: Verify bundled Python runtime
         run: python3 --version
 
-      - name: Validate Zeev access error handling
-        run: python3 -m unittest scripts.test_zeev_gateway_block
+      - name: Validate Zeev access and synchronization safeguards
+        run: python3 -m unittest scripts.test_zeev_gateway_block scripts.test_zeev_sweep_checkpoint scripts.test_zeev_capex_batch_registration
 
       - name: Sync Zeev CAPEX
         env:

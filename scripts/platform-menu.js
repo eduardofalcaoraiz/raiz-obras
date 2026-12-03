@@ -39,6 +39,7 @@
     side.classList.toggle('mobile-open',open);
     document.getElementById('side-backdrop')?.classList.toggle('show',open);
     const main=document.querySelector('.main');if(main)main.inert=open;
+    const topbar=trigger?.closest('.mobile-topbar');if(topbar)topbar.inert=open;
     if(open){attr(side,'role','dialog');attr(side,'aria-modal','true');}else{side.removeAttribute('role');side.removeAttribute('aria-modal');}
     sync();
     if(open&&!wasOpen){const target=nav.querySelector('button.active:not([hidden])')||side.querySelector('.side-close-btn');target?.focus({preventScroll:true});target?.scrollIntoView({block:'nearest'});if(target===nav.querySelector('button:not([hidden])'))nav.scrollTop=0;}
@@ -47,13 +48,29 @@
   function openRealEstate(area){
     if(!['locacoes','cantinas'].includes(area)||!AccessControl.can(AccessControl.areaModule(area)))return;
     const hash=area==='cantinas'?'#realestate/sublocacoes':'#realestate';
-    if(location.hash!==hash)history.pushState({platform:true},'',hash);
+    if(location.hash!==hash){
+      root.PlatformNav?.saveScreen();
+      history.pushState({platform:true},'',hash);
+    }
     realEstateArea=area;
     go('realestate');
+  }
+  function focusViewAfterKeyboardNavigation(event){
+    const button=event.target.closest?.('button[data-nav]');
+    if(event.detail!==0||!button||button.hidden||button.disabled)return;
+    setTimeout(()=>{
+      if(event.defaultPrevented||!button.isConnected||!button.classList.contains('active'))return;
+      const view=document.querySelector('.main .view.active');
+      if(!view||!view.getClientRects().length)return;
+      // The view survives asynchronous content rendering; its headings may not.
+      if(!view.hasAttribute('tabindex'))view.setAttribute('tabindex','-1');
+      view.focus({preventScroll:true});
+    },0);
   }
   function init(){
     side=document.getElementById('sidebar');nav=document.getElementById('nav');trigger=document.getElementById('mobile-menu-trigger');if(!side||!nav)return;
     new MutationObserver(records=>{if(records.some(r=>r.target===side||r.target.closest?.('[data-nav]')||r.target.parentElement?.closest('[data-nav]')||r.target.id==='foot-user-name'||r.target.parentElement?.id==='foot-user-name'))schedule();}).observe(side,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['hidden','class','style']});
+    nav.addEventListener('click',focusViewAfterKeyboardNavigation,true);
     document.addEventListener('keydown',event=>{
       if(!mobile()||!side.classList.contains('mobile-open'))return;
       if(event.key==='Escape'){event.preventDefault();setMobileOpen(false);return;}

@@ -16,6 +16,19 @@ assert.equal(data.groups[1][2].pending,0);
 assert.equal(data.groups[2][2].pending,5000);
 assert.deepEqual(data.rows.map(x=>x.ben),['A','B']);
 assert.equal(data.sources.reduce((s,[,v])=>s+v.paid,0),data.total.paid);
+const linkedReport=report.build({investimento_disponivel:1000,construtoras:[{seq:1,nome:'Principal'}],pag:[
+ {ben:'Duas referencias',v:10,st:'PAGO',construtora_seq:1,contrato_seq:2,paga_em:'2026-10-10'},
+ {ben:'Construtora',v:20,st:'Quitado',construtora_seq:1,paga_em:'2026-11-01'},
+ {ben:'Extra (snake case)',v:50,st:'PAGO',escopo_fin:'extra'},
+ {ben:'Reprovado',v:40,st:'REPROVADO'},
+]},{contracted:1000});
+assert.deepEqual(linkedReport.total,{paid:3000,pending:0});
+assert.deepEqual(linkedReport.groups[0][2],{paid:2000,pending:0});
+assert.deepEqual(linkedReport.groups[1][2],{paid:1000,pending:0});
+assert.deepEqual(linkedReport.rows.map(x=>x.ben),['Duas referencias','Construtora']);
+const unlinkedReport=report.build({construtoras:[{seq:1,nome:'Principal'}],pag:[{ben:'Sem vinculo',v:25,st:'PAGO'}]},{contracted:1000});
+assert.deepEqual(unlinkedReport.groups[0][2],{paid:0,pending:0});
+assert.deepEqual(unlinkedReport.groups[1][2],{paid:2500,pending:0});
 (async()=>{
  const bytes=await report.pdf(fixture,base,lib);
  assert.ok((await lib.PDFDocument.load(bytes)).getPageCount()>=2);
