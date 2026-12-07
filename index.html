@@ -8715,12 +8715,24 @@ function capexObraLinkFromItem(it){
   return it?capexObraLinkFromDados(it.ticket_raiz_dados):null;
 }
 
-function populateCapexObraSelect(selected){
-  const sel=document.getElementById('ci-m-obra-id');
+function obraSelectLabel(o){
+  const nome=String(o.nome||'').trim()||('Obra '+o.id);
+  const subtitulo=String(o.subtitulo_obra||'').trim();
+  return subtitulo&&nome.localeCompare(subtitulo,'pt-BR',{sensitivity:'base'})!==0
+    ?nome+' \u00B7 '+subtitulo:nome;
+}
+
+function populateObraSelect(id,selected){
+  const sel=document.getElementById(id);
   if(!sel)return;
-  const rows=(obras||[]).slice().sort((a,b)=>String(a.nome||'').localeCompare(String(b.nome||''),'pt-BR'));
-  sel.innerHTML='<option value="">Selecione a obra</option>'+rows.map(o=>`<option value="${o.id}">${escHtml(o.nome||('Obra '+o.id))}</option>`).join('');
-  if(selected&&rows.some(o=>+o.id===+selected))sel.value=String(selected);
+  const rows=(obras||[]).map(o=>({id:String(o.id),label:obraSelectLabel(o)}))
+    .sort((a,b)=>a.label.localeCompare(b.label,'pt-BR'));
+  sel.innerHTML='<option value="">Selecione a obra</option>'+rows.map(o=>`<option value="${escHtml(o.id)}">${escHtml(o.label)}</option>`).join('');
+  if(selected!=null&&rows.some(o=>o.id===String(selected)))sel.value=String(selected);
+}
+
+function populateCapexObraSelect(selected){
+  populateObraSelect('ci-m-obra-id',selected);
 }
 
 function capexSetObraEscopo(v){
@@ -10383,11 +10395,7 @@ async function saveCapexZeevRealEstateApproval(){
 }
 
 function populateZeevObraSelect(selected){
-  const sel=document.getElementById('zo-obra-id');
-  if(!sel)return;
-  const rows=(obras||[]).slice().sort((a,b)=>String(a.nome||'').localeCompare(String(b.nome||''),'pt-BR'));
-  sel.innerHTML='<option value="">Selecione a obra</option>'+rows.map(o=>`<option value="${o.id}">${escHtml(o.nome||('Obra '+o.id))}</option>`).join('');
-  if(selected&&rows.some(o=>+o.id===+selected))sel.value=String(selected);
+  populateObraSelect('zo-obra-id',selected);
 }
 
 function setZeevObraEscopo(v){
