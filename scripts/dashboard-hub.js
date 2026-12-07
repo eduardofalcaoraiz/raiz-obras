@@ -2,6 +2,8 @@
  'use strict';
  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const panels=[['capex','CAPEX de melhorias'],['nova','Novas unidades'],['expansao','Expansões'],['realestate_locacoes','Aluguéis e Taxas'],['realestate_sublocacoes','Sublocações e Usos de Marca'],['cobranca','Contas a pagar das obras'],['forn','Fornecedores'],['investidores','Investidores'],['escolas','Documentos das escolas'],['registros','Registros pendentes']];
+ panels.splice(3,0,['benfeitorias','Benfeitorias']);
+ const isWorkPanel=key=>['nova','expansao','benfeitorias'].includes(key);
  const saved=new Map();let selected='capex',scope={year:String(new Date().getFullYear())},generation=0;
  const active=()=>!!document.getElementById('view-dashboards')?.classList.contains('active');
  const available=()=>panels.filter(([key])=>AccessControl.can(key));
@@ -21,7 +23,7 @@
   if(selected.startsWith('realestate_'))return (selected==='realestate_locacoes'?realEstateImoveis:realEstateSublocacoes).map(r=>({brand:realEstateBrandLabel(r)}));
   if(selected==='escolas')return unidades.map(r=>({brand:r.marca}));
   if(selected==='registros')return capexZeevPendingList().map(r=>({brand:r.marca||extractMarca(r)}));
-  return obras.filter(o=>!['nova','expansao'].includes(selected)||(o.esfera||'nova')===selected).flatMap(o=>obraMarcaNames(o).map(brand=>({brand,project:o.id,name:o.nome})));
+  return obras.filter(o=>!isWorkPanel(selected)||(o.esfera||'nova')===selected).flatMap(o=>obraMarcaNames(o).map(brand=>({brand,project:o.id,name:o.nome})));
  }
  function title(){return panels.find(([key])=>key===selected)?.[1]||'Dashboards';}
  function header(rows){
@@ -31,7 +33,7 @@
   const projects=[...new Map(rows.filter(r=>r.project&&(!scope.brand||r.brand===scope.brand)).map(r=>[r.project,r])).values()];
   const el=document.getElementById('view-dashboards');el.style.setProperty('--hub-color',brandColor(brand));el.style.setProperty('--hub-tint',brandLight(brand));
   updateSideArt([brand]);
-  document.getElementById('dashboard-hub-header').innerHTML=`<header class="hub-heading"><div class="hub-identity">${brandLogoImg(brand,'width:86px;height:64px;object-fit:contain')}<div><span class="eyebrow">Visão de gestão</span><h1>Dashboards</h1><p>${esc(title())}</p></div></div><button type="button" class="btn btn-ghost" data-hub-records><img src="assets/icons/lucide/list.svg" width="17" height="17" alt=""> Abrir registros</button></header><div class="hub-controls">${select('Painel','panel',available(),selected)}${selected==='capex'?select('Ciclo','year',[['','Todos os ciclos'],...years.map(y=>[y,y])],scope.year):''}${select('Marca','brand',[['','Todas as marcas'],...brands.map(b=>[b,b])],scope.brand)}${selected==='capex'?select('Unidade','unit',[['','Todas as unidades'],...units.map(u=>[u,u])],scope.unit):''}${['nova','expansao'].includes(selected)?select('Obra','project',[['','Todas as obras'],...projects.map(p=>[p.project,p.name])],scope.project):''}</div>${scope.brand?'':`<div class="hub-brand-strip">${brands.map(b=>`<button type="button" data-hub-brand="${esc(b)}" title="Filtrar ${esc(b)}" style="--brand-accent:${esc(brandColor(b))}">${brandLogoImg(b,'width:48px;height:28px;object-fit:contain')}<span>${esc(b)}</span></button>`).join('')}</div>`}`;
+  document.getElementById('dashboard-hub-header').innerHTML=`<header class="hub-heading"><div class="hub-identity">${brandLogoImg(brand,'width:86px;height:64px;object-fit:contain')}<div><span class="eyebrow">Visão de gestão</span><h1>Dashboards</h1><p>${esc(title())}</p></div></div><button type="button" class="btn btn-ghost" data-hub-records><img src="assets/icons/lucide/list.svg" width="17" height="17" alt=""> Abrir registros</button></header><div class="hub-controls">${select('Painel','panel',available(),selected)}${selected==='capex'?select('Ciclo','year',[['','Todos os ciclos'],...years.map(y=>[y,y])],scope.year):''}${select('Marca','brand',[['','Todas as marcas'],...brands.map(b=>[b,b])],scope.brand)}${selected==='capex'?select('Unidade','unit',[['','Todas as unidades'],...units.map(u=>[u,u])],scope.unit):''}${isWorkPanel(selected)?select('Obra','project',[['','Todas as obras'],...projects.map(p=>[p.project,p.name])],scope.project):''}</div>${scope.brand?'':`<div class="hub-brand-strip">${brands.map(b=>`<button type="button" data-hub-brand="${esc(b)}" title="Filtrar ${esc(b)}" style="--brand-accent:${esc(brandColor(b))}">${brandLogoImg(b,'width:48px;height:28px;object-fit:contain')}<span>${esc(b)}</span></button>`).join('')}</div>`}`;
  }
  async function render(){
   if(!active())return;
@@ -59,7 +61,7 @@
   remember();
   if(selected==='capex'){
    go('capex');capexDrillYear=scope.year?+scope.year:null;capexDrillMarca=scope.brand||null;capexDrillUnidade=scope.unit||null;capexListStatus='Todos';capexDashControls={focusDim:'',focusValue:''};capexTab='pedidos';renderCapexView();
-  }else if(['nova','expansao'].includes(selected)){
+  }else if(isWorkPanel(selected)){
    if(scope.project){const o=obras.find(o=>String(o.id)===String(scope.project)&&(o.esfera||'nova')===selected);if(o)openObra(o.id);}
    else{go(selected);esfFiltroMarca=scope.brand||'Todas';esfBusca='';esfNfSearchQuery='';document.getElementById('esf-busca').value='';renderEsfera();}
   }else if(selected.startsWith('realestate_')){

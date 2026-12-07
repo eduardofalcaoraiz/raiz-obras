@@ -9,7 +9,7 @@
  }
  function apply(s){
   if(!s)return;for(const [id,v]of Object.entries(s.inputs||{})){const e=document.getElementById(id);if(e){if(e.type==='checkbox')e.checked=v;else e.value=v;}}
-  if(['nova','expansao'].includes(current)){esfBusca=s.search||'';esfFiltroMarca=s.brand||'Todas';esfNfSearchQuery=s.nf||'';const e=document.getElementById('esf-busca');if(e)e.value=esfBusca;}
+  if(ESFERAS_OBRA.includes(current)){esfBusca=s.search||'';esfFiltroMarca=s.brand||'Todas';esfNfSearchQuery=s.nf||'';const e=document.getElementById('esf-busca');if(e)e.value=esfBusca;}
   if(current==='capex'){capexDrillYear=s.year||null;capexDrillMarca=s.capexBrand||null;capexDrillUnidade=s.unit||null;capexListStatus=s.status||'Todos';capexDashControls=s.focus||{focusDim:'',focusValue:''};}
   if(current==='registros'&&s.queue&&typeof capexZeevSearchQuery!=='undefined'){
    capexZeevSearchQuery=s.queue.search||'';
@@ -68,7 +68,7 @@
   try{
    if(hub){restoring={screen:history.state?.screen};returnHub=history.state?.hubReturn||'';if(DashboardHub.restore(hub))return true;return fallback();}
    const view=m[1],q=new URLSearchParams(m[2]||'');
-   if(!['capex','nova','expansao','registros','escolas','forn','cobranca','investidores','obra','uni','admin'].includes(view))return fallback();
+   if(!Object.hasOwn(ESFERAS,view)&&!['registros','escolas','forn','cobranca','investidores','obra','uni','admin'].includes(view))return fallback();
    const record=view==='obra'?obras.find(o=>String(o.id)===q.get('id')):view==='uni'?unidades.find(u=>String(u.id)===q.get('id')):null;
    if(view==='obra'?(!record||!AccessControl.can(record.esfera||'nova')):(!AccessControl.allowedView(view)||(view==='uni'&&!record)))return fallback();
    restoring={view,hash:location.hash,screen:history.state?.screen};returnHub=history.state?.hubReturn||'';

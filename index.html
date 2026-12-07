@@ -2076,6 +2076,7 @@ textarea.fi::placeholder{color:var(--muted);font-size:14px}
         <button type="button" data-nav="registros" onclick="go('registros')"><span class="ic menu-icon" style="--menu-icon:url('../assets/icons/lucide/inbox.svg')" aria-hidden="true"></span><span class="nav-label">Registros pendentes</span><span class="pill" id="nav-registros"></span></button>
         <button type="button" data-nav="expansao" onclick="go('expansao')"><span class="ic menu-icon" style="--menu-icon:url('../assets/icons/lucide/construction.svg')" aria-hidden="true"></span><span class="nav-label">Expansões de unidades</span></button>
         <button type="button" data-nav="nova" onclick="go('nova')"><span class="ic menu-icon" style="--menu-icon:url('../assets/icons/lucide/building-2.svg')" aria-hidden="true"></span><span class="nav-label">Novas unidades</span></button>
+        <button type="button" data-nav="benfeitorias" onclick="go('benfeitorias')"><span class="ic menu-icon" style="--menu-icon:url('../assets/icons/lucide/pencil.svg')" aria-hidden="true"></span><span class="nav-label">Benfeitorias</span></button>
       </section>
       <section class="nav-group" aria-labelledby="nav-realestate-title">
         <h2 class="nav-group-title" id="nav-realestate-title">Real Estate</h2>
@@ -3024,6 +3025,11 @@ textarea.fi::placeholder{color:var(--muted);font-size:14px}
   <div class="mhead"><h2 id="obra-title">Nova obra</h2><button class="x" onclick="closeObraModal()">×</button></div>
 
   <div class="mbody">
+
+    <div class="frow">
+      <label class="fl" for="om-esfera">Esfera da obra</label>
+      <select class="fi" id="om-esfera"></select>
+    </div>
 
     <!-- Escola (unidade) -->
 
@@ -4079,17 +4085,17 @@ textarea.fi::placeholder{color:var(--muted);font-size:14px}
 <link rel="stylesheet" href="scripts/real-estate-workspace.css?v=20260921-readable">
 <script src="scripts/payment-funding.js?v=20261118-edit-fix"></script>
 <script src="scripts/dashboard-data.js?v=20261104-funding"></script>
-<script src="scripts/dashboards.js?v=20260922-contracts"></script>
+<script src="scripts/dashboards.js?v=20261207-benfeitorias"></script>
 <link rel="stylesheet" href="scripts/dashboards.css?v=20260921-readable">
-<script src="scripts/access-control.js?v=20260917-menu"></script>
+<script src="scripts/access-control.js?v=20261207-benfeitorias"></script>
 <link rel="stylesheet" href="scripts/capex-reviews.css?v=20260921-1">
 <script src="scripts/real-estate-pending.js?v=20261001-1"></script>
 <link rel="stylesheet" href="scripts/real-estate-pending.css?v=20261001-2">
 <script src="scripts/capex-reviews.js?v=20261001-1"></script>
 <link rel="stylesheet" href="scripts/forms-usability.css?v=20261006-2">
 <script src="scripts/forms-usability.js?v=20261006-2"></script>
-<script src="scripts/dashboard-hub.js?v=20260921-realestate-labels"></script>
-<script src="scripts/platform-navigation.js?v=20260922-usability"></script>
+<script src="scripts/dashboard-hub.js?v=20261207-benfeitorias"></script>
+<script src="scripts/platform-navigation.js?v=20261207-benfeitorias"></script>
 <link rel="stylesheet" href="scripts/dashboard-hub.css?v=20260921-readable">
 <link rel="stylesheet" href="scripts/platform-menu.css?v=20260921-readable">
 <link rel="stylesheet" href="scripts/platform-identity.css?v=20260921-readable">
@@ -4747,6 +4753,8 @@ let unidades=[]
 let uniSeq=1;
 
 const ESFERAS={capex:{label:'Capex de Melhorias',desc:'Obras de melhoria e retrofit em unidades existentes.',icon:'🔧'},expansao:{label:'Expansões de Unidades',desc:'Ampliação e expansão de unidades em operação.',icon:'🏗'},nova:{label:'Novas Unidades',desc:'Construção e abertura de novas unidades do grupo.',icon:'🏢'}};
+ESFERAS.benfeitorias={label:'Benfeitorias',desc:'Adequa\u00e7\u00f5es e reformas em im\u00f3veis existentes.',icon:'\u{1F6E0}'};
+const ESFERAS_OBRA=Object.keys(ESFERAS).filter(esfera=>esfera!=='capex');
 
 let curEsfera='nova',esfBusca='',esfFiltroMarca='Todas',esfNfSearchQuery='';
 
@@ -5236,7 +5244,7 @@ function _isInvestidorExternoPagador(nome,obraAtual){
 function _defaultPagadorObra(obraAtual){
   if(!obraAtual)return'';
   const esfera=obraAtual.esfera||'nova';
-  if(!['expansao','nova'].includes(esfera))return'';
+  if(!ESFERAS_OBRA.includes(esfera))return'';
   if(_obraTemInvestidorExterno(obraAtual))return'';
   return _obraEscolaPagadora(obraAtual);
 }
@@ -6844,7 +6852,7 @@ function go(view){
 
   if(view==="geral")view="escolas";
 
-  const esferaViews=['capex','expansao','nova'];
+  const esferaViews=Object.keys(ESFERAS);
   document.querySelectorAll(".view").forEach(v=>v.classList.remove("active"));
   const target=document.getElementById("view-"+(esferaViews.includes(view)?'esfera':view));
   if(target)target.classList.add("active");
@@ -14736,6 +14744,10 @@ function omAddInv(){
 function openObraModal(id){
 
   obraEditId=id||null;const g=v=>document.getElementById(v);
+  const esferaAtual=(id?obras.find(o=>o.id===id)?.esfera:curEsfera)||'nova';
+  g('om-esfera').replaceChildren(...Object.entries(ESFERAS)
+    .filter(([key])=>key===esferaAtual||(ESFERAS_OBRA.includes(key)&&AccessControl.canEdit(key)))
+    .map(([key,{label}])=>new Option(label,key,false,key===esferaAtual)));
 
   // Popula dropdown de escolas ordenado por nome
 
@@ -15491,7 +15503,11 @@ function saveObra(){
 
   if(_omInvAct==='sim'){g('om-inv-list').querySelectorAll('[id^="om-inv-"]').forEach(row=>{const seq=row.id.replace('om-inv-','');const inv=document.getElementById('om-inv-who-'+seq)?.value;const v=parseCurrency(document.getElementById('om-inv-val-'+seq)?.value);if(inv&&v){novosAportes.push({inv,v,d:''});totalAportado+=v;}});}
 
-  const esfera=curEsfera||'nova';
+  const esfera=g('om-esfera').value;
+  const esferaOriginal=obraEditId?(obras.find(o=>o.id===obraEditId)?.esfera||'nova'):'';
+  if((esferaOriginal&&!AccessControl.canEdit(esferaOriginal))
+    ||(!ESFERAS_OBRA.includes(esfera)&&esfera!==esferaOriginal)
+    ||!AccessControl.canEdit(esfera)){toast('Sem permiss\u00e3o para gravar nesta esfera.');return;}
 
   if(obraEditId){
 
@@ -15501,7 +15517,7 @@ function saveObra(){
 
     unidades.filter(u=>u.obraId===obraEditId&&!unidadeIds.includes(u.id)).forEach(u=>{u.obraId=null;});
 
-    Object.assign(o,{marca,constr,nome,contratado,investimento_disponivel,tem_construtora,construtoras,modelo_contrato,aportado:totalAportado||o.aportado,ano_inauguracao,endereco_obra,subtitulo_obra,unidades_obra:unidadesObra,esfera:o.esfera,fases_obra:ensureObraFases(o)});
+    Object.assign(o,{marca,constr,nome,contratado,investimento_disponivel,tem_construtora,construtoras,modelo_contrato,aportado:totalAportado||o.aportado,ano_inauguracao,endereco_obra,subtitulo_obra,unidades_obra:unidadesObra,esfera,fases_obra:ensureObraFases(o)});
 
     o.taxa.total=taxaTotal;if(_omInvAct==='sim')o.aportes=novosAportes;
 
@@ -15525,7 +15541,10 @@ function saveObra(){
 
   closeObraModal();
 
-  if(obraEditId&&cur&&cur.id===obraEditId)renderObra();
+  if(obraEditId&&cur&&cur.id===obraEditId){
+    if(esfera!==esferaOriginal){curEsfera=esfera;go('obra');}
+    renderObra();
+  }
 
   const cv=document.querySelector('.view.active')?.id?.replace('view-','');
 

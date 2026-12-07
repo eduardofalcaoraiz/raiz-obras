@@ -239,7 +239,7 @@
   renderContext={scope,hosts:new Map(),project:null};
   try{
    if(panel==='capex')capex();
-   else if(['nova','expansao'].includes(panel)){
+   else if(['nova','expansao','benfeitorias'].includes(panel)){
     const list=scopedWorks().filter(o=>(o.esfera||'nova')===panel);
     const chosen=list.find(o=>String(o.id)===String(scope.project));
     if(chosen){renderContext.project=chosen;project();}else portfolio(list);

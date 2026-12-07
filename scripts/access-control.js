@@ -13,6 +13,8 @@
   const profile = () => typeof currentProfile==='undefined' ? null : currentProfile;
   const escape = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   function level(p,key) {
+    // Match the database work policies, which map additional spheres to nova.
+    if(key==='benfeitorias')key='nova';
     if(!p?.aprovado || !keys.has(key)) return 'none';
     if(p.role==='admin') return 'edit';
     if(p.access_config===null || p.access_config===undefined) return p.role==='editor'?'edit':'read';
