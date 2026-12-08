@@ -7913,13 +7913,16 @@ function capexHasProtectedManualBudget(row: AnyRecord) {
 async function consolidateLinkedFinanceCapex(ticket: AnyRecord, unit: AnyRecord, ano: number) {
   const purchaseRefs = linkedPurchaseTicketRefs(ticket)
   if (!purchaseRefs.length) return { done: false }
-  const rows = await rest(`/capex_itens?ano=eq.${ano}&select=id,ano,unidade,orcamento,situacao,realizado,referencia,ticket_raiz_instance_id,ticket_raiz_dados,origem&or=(ticket_raiz_instance_id.in.(${purchaseRefs.join(',')}),referencia.in.(${purchaseRefs.join(',')}))`)
+  const rows = await rest(`/capex_itens?select=id,ano,unidade,orcamento,situacao,realizado,referencia,ticket_raiz_instance_id,ticket_raiz_dados,origem&or=(ticket_raiz_instance_id.in.(${purchaseRefs.join(',')}),referencia.in.(${purchaseRefs.join(',')}))`)
   const unitKey = normKey(canonicalCapexUnitName(unit?.nome || ''))
   const parents = (rows || []).filter((row: AnyRecord) => {
     if (normKey(canonicalCapexUnitName(row?.unidade || '')) !== unitKey) return false
     return capexTicketRefs(row).some((ref) => purchaseRefs.includes(ref))
   })
   if (!parents.length) return { done: false }
+  if (parents.some((row: AnyRecord) => Number(row.ano) !== ano)) {
+    return { done: false, blocked: true, reason: 'compra_em_outro_ciclo', purchaseRefs, parentIds: parents.map((row: AnyRecord) => Number(row.id)) }
+  }
   if (parents.length !== 1 || capexRateioIsActive(parents[0]) || capexHasProtectedManualBudget(parents[0])) {
     const reason = parents.length !== 1
       ? 'compra_vinculada_ambigua'
@@ -8008,11 +8011,35 @@ async function consolidateLinkedFinanceCapex(ticket: AnyRecord, unit: AnyRecord,
   return { done: true, purchaseTr: Number(capexTicketRefs(parent)[0] || purchaseRefs[0]), financeTr, capexItemId: Number(parent.id), purchaseOriginal, financeTotal, finalValue }
 }
 
+function ticketCapexCycle(ticket: AnyRecord) {
+  const dueKeys = ['vencimento', 'datavencimento', 'datadevencimento', 'datadevencimentoextraida']
+  const years = new Set<number>()
+  function add(value: unknown) {
+    if (!/^(\d{4}-\d{2}-\d{2}(?:$|[T ])|\d{1,2}\/\d{1,2}\/\d{4}(?:$| ))/.test(String(value || '').trim())) return false
+    const date = dateOnly(value), parsed = new Date(date + 'T00:00:00Z')
+    if (!Number.isFinite(+parsed) || parsed.toISOString().slice(0, 10) !== date || !/^20\d{2}-/.test(date)) return false
+    years.add(Number(date.slice(0, 4)))
+    return true
+  }
+  const payment = ticket.pagamento_json || {}
+  for (const input of [ticket, payment, ticket.campos_extraidos || {}]) {
+    for (const [key, value] of Object.entries(input)) if (dueKeys.includes(normKey(key).replace(/[^a-z]/g, ''))) add(value)
+  }
+  for (const field of Array.isArray(ticket.raw_fields) ? ticket.raw_fields : []) {
+    if (fieldNames(field).some(name => dueKeys.includes(normKey(name).replace(/[^a-z]/g, '')))) add(field.value)
+  }
+  const parts = Array.isArray(payment.parcelas) ? payment.parcelas : []
+  const dates = parts.map((part: AnyRecord) => add(part?.vencimento || part?.data_vencimento))
+  const blocked = years.size > 1 || (parts.length > 1 && dates.includes(false))
+  return { year: blocked ? null : [...years][0], blocked }
+}
+
 async function registerCapexItems(input: AnyRecord = {}) {
   const ticketIds = parseTicketIdList(input.ticketIds || input.ticket_ids || input.instanceIds || input.instance_ids || '')
   const preferredFlow = Number(input.flowId || input.flow_id || 0) || 0
   const unidadeName = String(input.unidadeName || input.targetUnidade || input.target_unidade || input.unidade || input.escola || input.school || '').trim()
-  const ano = Number(input.ano || input.targetAno || input.target_ano || input.year || new Date().getFullYear()) || new Date().getFullYear()
+  const currentYear = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Sao_Paulo', year: 'numeric' }).format(new Date()))
+  const ano = Number(input.ano || input.targetAno || input.target_ano || input.year) || currentYear
   const requestedFileLimit = input.fileLimit ?? input.file_limit ?? 2
   const fileLimit = Math.max(0, Math.min(Number(requestedFileLimit), 40))
   if (!ticketIds.length) throw new Error('Nenhum TR informado para registrar no CAPEX.')
@@ -8080,7 +8107,13 @@ async function registerCapexItems(input: AnyRecord = {}) {
         out.skipped.push({ tr: id, reason: 'ticket_nao_encontrado' })
         continue
       }
-      const consolidation = await consolidateLinkedFinanceCapex({ ...ticket, zeev_instance_id: ticketId }, unit, ano)
+      const cycle = ticketCapexCycle(ticket)
+      if (cycle.blocked) {
+        out.skipped.push({ tr: ticketId, reason: 'vencimentos_do_ciclo_a_conferir' })
+        continue
+      }
+      const ticketYear = cycle.year || ano
+      const consolidation = await consolidateLinkedFinanceCapex({ ...ticket, zeev_instance_id: ticketId }, unit, ticketYear)
       if (consolidation.blocked) {
         out.skipped.push({ tr: ticketId, reason: consolidation.reason, purchaseRefs: consolidation.purchaseRefs, parentIds: consolidation.parentIds })
         continue
@@ -8089,7 +8122,7 @@ async function registerCapexItems(input: AnyRecord = {}) {
         out.consolidated.push(consolidation)
         continue
       }
-      const payload = capexPayloadFromTicket({ ...ticket, zeev_instance_id: ticketId }, unit, ano)
+      const payload = capexPayloadFromTicket({ ...ticket, zeev_instance_id: ticketId }, unit, ticketYear)
       if (!payload.pedido || payload.pedido === `Ticket Raiz ${ticketId}`) out.errors.push({ tr: ticketId, warning: 'descricao_nao_encontrada_no_zeev' })
       if (!(payload.orcamento > 0)) {
         out.skipped.push({ tr: ticketId, reason: 'valor_nao_encontrado_no_zeev' })

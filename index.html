@@ -2385,6 +2385,12 @@ textarea.fi::placeholder{color:var(--muted);font-size:14px}
 
       <div class="access-workspace" id="admin-users"></div>
 
+      <div class="card" id="admin-capex-cycle" style="margin-top:20px">
+        <h2>Ciclos de CAPEX</h2>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="auditCapexCycles()"><img src="/assets/icons/lucide/search.svg" width="16" height="16" alt=""> Conferir vencimentos</button>
+        <div id="admin-capex-cycle-results" aria-live="polite"></div>
+      </div>
+
       <div class="card" style="margin-top:20px">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px;margin-bottom:14px">
           <div>
@@ -4088,6 +4094,7 @@ textarea.fi::placeholder{color:var(--muted);font-size:14px}
 <script src="scripts/dashboards.js?v=20261207-benfeitorias"></script>
 <link rel="stylesheet" href="scripts/dashboards.css?v=20260921-readable">
 <script src="scripts/access-control.js?v=20261207-benfeitorias"></script>
+<script src="scripts/capex-cycle.js?v=20261208"></script>
 <link rel="stylesheet" href="scripts/capex-reviews.css?v=20260921-1">
 <script src="scripts/real-estate-pending.js?v=20261001-1"></script>
 <link rel="stylesheet" href="scripts/real-estate-pending.css?v=20261001-2">
@@ -7188,6 +7195,12 @@ function renderEsfera(){
 
 const _ciSitClass={'Resolvido':'b-ok','Em Andamento':'b-warn','Cancelado':'b-danger'};
 const CAPEX_BASE_YEARS=[2024,2025,2026];
+function capexCurrentYear(){
+  return +new Intl.DateTimeFormat('en-US',{timeZone:'America/Sao_Paulo',year:'numeric'}).format(new Date());
+}
+function capexCyclePeriod(year){
+  return {start:`${year}-01-01`,end:`${year}-12-31`,label:`01/01 a 31/12/${year}`};
+}
 const CAPEX_AUTO_FINALIZED_YEAR=2024;
 
 let capexDrillYear=null,capexDrillMarca=null,capexDrillUnidade=null,capexTab='dashboard',capexShowEmpty=false;
@@ -8374,17 +8387,17 @@ async function capexConsolidateLinkedFinanceIntoPurchase({zeevRow,obj,compraVinc
   const financeTr=capexZeevSearchDigits(zeevRow.zeev_instance_id||zeevRow.id||'');
   if(!purchaseTr||!financeTr)return{done:false};
   const sameUnit=row=>capexNormText(row?.unidade)===capexNormText(unidade);
-  let parents=(capexItens||[]).filter(row=>+row.ano===+ano&&capexItemTrNumber(row)===purchaseTr&&sameUnit(row));
+  let parents=(capexItens||[]).filter(row=>capexItemTrNumber(row)===purchaseTr&&sameUnit(row));
   if(!parents.length){
     const{data,error}=await db.from('capex_itens')
       .select('id,ano,unidade,marca,pedido,setor,situacao,orcamento,realizado,referencia,ticket_raiz_instance_id,ticket_raiz_dados,origem')
-      .eq('ano',+ano)
       .or(`ticket_raiz_instance_id.eq.${purchaseTr},referencia.eq.${purchaseTr}`)
       .limit(20);
     if(error)throw error;
     parents=(data||[]).map(normalizeCapexRateioItem).filter(sameUnit);
   }
   if(!parents.length)return{done:false};
+  if(parents.some(row=>+row.ano!==+ano))return{done:false,blocked:true,reason:'compra_em_outro_ciclo'};
   if(parents.length!==1||capexRateioInfoFromItem(parents[0]))return{done:false,blocked:true};
 
   const parent=parents[0];
@@ -10135,7 +10148,8 @@ async function openCapexZeevApproval(id){
   capexCaptureZeevReturnState(id);
   capexEditId=null;
   capexZeevApproveId=+id;
-  const ano=z.start_date_time?(new Date(z.start_date_time).getFullYear()):(capexDrillYear||new Date().getFullYear());
+  const cycle=CapexCycle.ticket(z);
+  const ano=cycle.year||capexDrillYear||capexCurrentYear();
   const suggestedUnit=capexSuggestUnitFromZeev(z);
   const suggestedMarca=suggestedUnit?computeCapexMarca(suggestedUnit):'';
   document.getElementById('ci-modal-title').textContent='Aprovar Ticket Raiz #'+(z.zeev_instance_id||id);
@@ -11008,7 +11022,7 @@ function capexReportBrandConfig(marca){
 }
 
 function capexReportYears(){
-  return[...new Set([...(capexItens||[]).map(i=>+i.ano||0),...(capexSaldos||[]).map(i=>+i.ano||0),...CAPEX_BASE_YEARS].filter(Boolean))].sort((a,b)=>b-a);
+  return _ciAvailableYears();
 }
 
 function capexReportBrandsForYear(year){
@@ -11032,12 +11046,8 @@ function openCapexReportModal(){
   if(!capexDataLoaded){toast('Aguarde o carregamento dos dados de CAPEX.');return;}
   const yearEl=document.getElementById('capex-report-year');
   const years=capexReportYears();
-  const defaultYear=capexDrillYear&&years.includes(+capexDrillYear)?+capexDrillYear:(years.includes(2026)?2026:years[0]);
+  const defaultYear=capexDrillYear&&years.includes(+capexDrillYear)?+capexDrillYear:capexCurrentYear();
   yearEl.innerHTML=years.map(y=>`<option value="${y}"${y===defaultYear?' selected':''}>${y}</option>`).join('');
-  const start=document.getElementById('capex-report-start'),end=document.getElementById('capex-report-end');
-  start.value=defaultYear===2026?'2026-01-04':`${defaultYear}-01-01`;
-  const today=new Date(),todayIso=[today.getFullYear(),String(today.getMonth()+1).padStart(2,'0'),String(today.getDate()).padStart(2,'0')].join('-');
-  end.value=String(defaultYear)===String(today.getFullYear())?todayIso:`${defaultYear}-12-31`;
   capexReportSetPercentage(capexReportPercentageMode,false);
   capexReportRefreshBrands(CAPEX_REPORT_ALL_BRANDS);
   document.getElementById('capex-report-overlay')?.classList.add('show');
@@ -11046,7 +11056,7 @@ function openCapexReportModal(){
 function closeCapexReportModal(){document.getElementById('capex-report-overlay')?.classList.remove('show');}
 
 function capexReportRefreshBrands(preferred){
-  const year=+document.getElementById('capex-report-year')?.value||2026;
+  const year=+document.getElementById('capex-report-year')?.value||capexCurrentYear();
   const brandEl=document.getElementById('capex-report-brand');
   const current=preferred||brandEl?.value||'';
   const brands=capexReportBrandsForYear(year);
@@ -11056,14 +11066,15 @@ function capexReportRefreshBrands(preferred){
     brandEl.value=selected;
   }
   const start=document.getElementById('capex-report-start'),end=document.getElementById('capex-report-end');
-  if(start)start.value=year===2026?'2026-01-04':`${year}-01-01`;
-  const today=new Date();
-  if(end)end.value=year===today.getFullYear()?[today.getFullYear(),String(today.getMonth()+1).padStart(2,'0'),String(today.getDate()).padStart(2,'0')].join('-'):`${year}-12-31`;
+  const period=capexCyclePeriod(year);
+  for(const [input,value] of [[start,period.start],[end,period.end]]){
+    if(input){input.min=period.start;input.max=period.end;input.value=value;}
+  }
   capexReportRefreshUnits();
 }
 
 function capexReportRefreshUnits(){
-  const year=+document.getElementById('capex-report-year')?.value||2026;
+  const year=+document.getElementById('capex-report-year')?.value||capexCurrentYear();
   const marca=document.getElementById('capex-report-brand')?.value||'';
   const units=capexReportUnitsForScope(year,marca);
   const list=document.getElementById('capex-report-unit-list');
@@ -11101,6 +11112,8 @@ function capexReportStatusKey(it){
 
 function capexReportDateIso(it){
   const dados=capexTicketDadosObj(it?.ticket_raiz_dados);
+  const cycle=CapexCycle.ticket(dados);
+  if(cycle.due)return cycle.due;
   const status=capexReportStatusKey(it);
   const completion=[dados.dataPagamento,dados.data_pagamento,dados.pagoEm,dados.pago_em,dados.dataResolucao,dados.data_resolucao,dados.last_finished_task_date_time,dados.lastFinishedTaskDateTime,dados.end_date_time,dados.endDateTime];
   const active=[dados.start_date_time,dados.startDateTime,it?.created_at,it?.updated_at];
@@ -11113,7 +11126,7 @@ function capexReportDateBr(iso){if(!/^\d{4}-\d{2}-\d{2}$/.test(iso||''))return'S
 
 function capexReportFilters(){
   return{
-    year:+document.getElementById('capex-report-year')?.value||2026,
+    year:+document.getElementById('capex-report-year')?.value||capexCurrentYear(),
     brand:document.getElementById('capex-report-brand')?.value||'',
     start:document.getElementById('capex-report-start')?.value||'',
     end:document.getElementById('capex-report-end')?.value||'',
@@ -11270,6 +11283,10 @@ async function generateCapexReport(){
   if(!Object.values(filters.statuses).some(Boolean)){toast('Selecione pelo menos uma situação.');return;}
   if(!Number.isFinite(filters.percentage)||filters.percentage<0.1||filters.percentage>100){toast('Informe um percentual disponibilizado entre 0,1% e 100%.');return;}
   if(filters.start&&filters.end&&filters.start>filters.end){toast('A data inicial não pode ser posterior à data final.');return;}
+  const period=capexCyclePeriod(filters.year);
+  if([filters.start,filters.end].some(date=>date&&(date<period.start||date>period.end))){
+    toast('O per\u00edodo do relat\u00f3rio deve estar dentro do ciclo selecionado.');return;
+  }
   const win=window.open('','_blank');
   if(!win){toast('Permita pop-ups para abrir a prévia do relatório.');return;}
   win.document.open();win.document.write('<!doctype html><html><head><meta charset="utf-8"><title>Preparando relatório...</title><style>body{font-family:Arial,sans-serif;background:#f4f6f6;color:#24302d;display:grid;place-items:center;min-height:100vh;margin:0}div{text-align:center}b{display:block;font-size:18px;margin-bottom:8px}span{color:#6d737a}</style></head><body><div><b>Preparando relatório</b><span>Atualizando os dados do CAPEX...</span></div></body></html>');win.document.close();
@@ -12053,7 +12070,7 @@ function renderCapexDashboard(its,opt){
 
 function _ciAvailableYears(currentYear){
 
-  const now=new Date().getFullYear();
+  const now=capexCurrentYear();
 
   const years=new Set([...CAPEX_BASE_YEARS,now,now+1]);
 
@@ -12069,7 +12086,8 @@ function _ciAvailableYears(currentYear){
 
 function _ciVisibleYears(currentYear){
 
-  const years=new Set(CAPEX_BASE_YEARS);
+  const now=capexCurrentYear();
+  const years=new Set([...CAPEX_BASE_YEARS,now,now+1]);
 
   capexItens.forEach(i=>{if(+i.ano)years.add(+i.ano);});
 
@@ -12085,7 +12103,7 @@ function populateCapexYearSelect(currentYear){
 
   const sel=document.getElementById('ci-m-ano');if(!sel)return;
 
-  const val=+(currentYear||capexDrillYear||new Date().getFullYear());
+  const val=+(currentYear||capexDrillYear||capexCurrentYear());
 
   sel.innerHTML=_ciAvailableYears(val).map(y=>`<option value="${y}"${y===val?' selected':''}>${y}</option>`).join('');
 
@@ -12185,7 +12203,7 @@ function renderCapexYears(){
 
   if(!anos.length)anos.push(new Date().getFullYear());
 
-  const currentYear=new Date().getFullYear();
+  const currentYear=capexCurrentYear();
 
   let html=renderCapexTabs();
 
@@ -12228,7 +12246,7 @@ function renderCapexYears(){
         <div class="capex-year-title-row">
           <div>
             <h3 class="capex-year-number">${ano}</h3>
-            <div class="capex-year-caption">${hasData?'Panorama consolidado do ciclo':'Ciclo sem pedidos cadastrados'}</div>
+            <div class="capex-year-caption">${capexCyclePeriod(ano).label}</div>
           </div>
           <div class="capex-year-percent"><b>${hasData?c.pctRes:0}%</b><span>resolvido</span></div>
         </div>
@@ -12953,6 +12971,11 @@ async function saveCapexItemLocked(options){if(!AccessControl.canEdit()){toast('
   const referencia=g('ci-m-ref');
   const setor=g('ci-m-setor')||'COMPRAS';
   const ano=+document.getElementById('ci-m-ano').value;
+  if(zeevRow){
+    const cycle=CapexCycle.ticket(zeevRow);
+    if(cycle.year&&ano!==cycle.year){toast('Selecione o ciclo '+cycle.year+', conforme o vencimento do TR.');return;}
+    if(!cycle.year&&cycle.reason!=='sem vencimento confirmado'){toast('Confira os vencimentos das parcelas antes de registrar este TR.');return;}
+  }
   const autoFinalizado=capexIsAutoFinalizedYear(ano);
   const situacao=autoFinalizado?'Resolvido':document.getElementById('ci-m-sit').value;
   const antigo=wasEdit?capexItens.find(i=>i.id===editId):null;
@@ -13005,7 +13028,9 @@ async function saveCapexItemLocked(options){if(!AccessControl.canEdit()){toast('
   if(!wasEdit&&!rateioAtivo&&zeevRow&&compraVinculada){
     const consolidated=await capexConsolidateLinkedFinanceIntoPurchase({zeevRow,obj,compraVinculada,ano,unidade});
     if(consolidated.blocked){
-      const message=consolidated.reason==='validacao_manual_protegida'
+      const message=consolidated.reason==='compra_em_outro_ciclo'
+        ?'A compra vinculada est\u00e1 em outro ciclo. Revise a aloca\u00e7\u00e3o antes de registrar o financeiro.'
+        :consolidated.reason==='validacao_manual_protegida'
         ?'A compra vinculada possui validação manual protegida. Revise o vínculo antes de registrar.'
         :consolidated.reason==='valor_financeiro_ausente'
           ?'O TR financeiro não possui valor final positivo. Corrija o valor antes de registrar.'
@@ -20442,6 +20467,61 @@ document.getElementById("confirm-ok").onclick=()=>{const cb=confirmCb;closeConfi
 
 
 /* ===== ADMIN ===== */
+
+let capexCycleAudit=null,capexCycleBusy=false;
+async function auditCapexCycles(){
+  if(!AccessControl.can('','admin')||capexCycleBusy)return;
+  capexCycleBusy=true;capexCycleAudit=null;
+  const el=document.getElementById('admin-capex-cycle-results');
+  el.textContent='Conferindo CAPEX e vencimentos do Zeev...';
+  try{
+    const [items,mirror]=await Promise.all([
+      selectAllRows('capex_itens',{columns:'id,ano,referencia,ticket_raiz_instance_id,ticket_raiz_dados,orcamento,updated_at',order:'id'}),
+      selectAllRows('capex_zeev_solicitacoes',{columns:'id,zeev_instance_id,campos_extraidos,pagamento_json,raw_fields',order:'id',statusIn:['aprovado'],pageSize:150})
+    ]);
+    if(items.error||mirror.error)throw items.error||mirror.error;
+    const byTr=new Map();
+    const add=row=>{const key=String(row.zeev_instance_id);if(!byTr.has(key))byTr.set(key,row);else byTr.set(key,null);};
+    mirror.data.forEach(add);
+    const missing=[...new Set(items.data.map(i=>String(i.ticket_raiz_instance_id||i.referencia||'').trim()).filter(tr=>/^\d+$/.test(tr)&&!byTr.has(tr)))];
+    for(let offset=0;offset<missing.length;offset+=100){
+      const {data,error}=await db.from('capex_zeev_solicitacoes')
+        .select('zeev_instance_id,campos_extraidos,pagamento_json,raw_fields').in('zeev_instance_id',missing.slice(offset,offset+100));
+      if(error)throw error;
+      (data||[]).forEach(add);
+    }
+    const plan=CapexCycle.plan(items.data,byTr);
+    capexCycleAudit=plan;
+    const rows=[...plan.changes.map(r=>[r.tr,r.from,r.to,fmt(r.value)]),...plan.review.map(r=>[r.tr,r.from||'\u2014',r.to||'\u2014',r.reason])];
+    el.innerHTML=`<p>${plan.changes.length} para remanejar · ${plan.review.length} para revisar · ${plan.stats.alreadyCorrect} no ciclo certo · ${plan.stats.withoutDue} sem vencimento confirmado · ${plan.stats.withoutTicket} sem TR</p>
+      ${plan.changes.length?'<button type="button" class="btn btn-primary btn-sm" onclick="applyCapexCycles()">Aplicar remanejamentos confirmados</button>':''}
+      ${rows.length?`<details><summary>Ver TRs e ciclos</summary><table class="dt"><thead><tr><th>TR</th><th>De</th><th>Para</th><th>Valor ou motivo da revisão</th></tr></thead><tbody>${rows.map(row=>'<tr>'+row.map(v=>'<td>'+escHtml(String(v))+'</td>').join('')+'</tr>').join('')}</tbody></table></details>`:''}`;
+  }catch(err){el.textContent='N\u00e3o foi poss\u00edvel conferir os ciclos: '+(err.message||err);}
+  finally{capexCycleBusy=false;}
+}
+async function applyCapexCycles(){
+  if(!AccessControl.can('','admin')||capexCycleBusy||!capexCycleAudit?.changes.length)return;
+  capexCycleBusy=true;
+  const el=document.getElementById('admin-capex-cycle-results'),changes=capexCycleAudit.changes;
+  capexCycleAudit=null;
+  el.querySelector('button').disabled=true;
+  const failures=[];let count=0;
+  try{
+    for(const change of changes){
+      const {data,error}=await db.from('capex_itens').update({ano:change.to})
+        .eq('id',change.id).eq('ano',change.from).eq('updated_at',change.updated).select('id,ano');
+      if(error||data?.[0]?.ano!==change.to)failures.push(change.tr);else count++;
+    }
+  }catch(err){
+    failures.push('lote interrompido: '+(err.message||err));
+  }finally{
+    capexCycleBusy=false;
+    if(count)capexDataLoaded=false;
+    const result=document.createElement('p');
+    result.textContent=`${count} de ${changes.length} remanejamentos gravados.${failures.length?' Confira novamente os TRs '+failures.join(', ')+'.':''}`;
+    el.prepend(result);
+  }
+}
 
 async function renderAdmin(){
   if(!AccessControl.can('','admin'))return;
