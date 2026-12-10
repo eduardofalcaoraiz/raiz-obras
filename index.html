@@ -13153,8 +13153,19 @@ async function saveCapexItemLocked(options){if(!AccessControl.canEdit()){toast('
     const {data,error}=await db.rpc('capex_registrar_por_vencimento',{
       p_fila_id:zeevApproveId,p_compra_tr:compraCheck?Number(compraTr):null,p_unidade:unidade,
       p_pedido:pedido,p_total:obj.orcamento,p_setor:setor,p_unidades:unidadesObj,
-      p_solicitante:solicitanteDados
+      p_solicitante:solicitanteDados,p_valor_compra_confirmado:options.valorCompraConfirmado??null
     });
+    if(error?.code==='P2026'){
+      let comparison;
+      try{comparison=JSON.parse(error.details);}catch{}
+      if(!Number.isFinite(+comparison?.compra)||!Number.isFinite(+comparison?.financeiro)){
+        toast('N\u00e3o foi poss\u00edvel conferir os dois valores.');return;
+      }
+      askConfirm(`Substituir o valor da compra (${fmt(comparison.compra)}) pelo valor do TR financeiro (${fmt(comparison.financeiro)}) e alocar as parcelas pelos vencimentos? Os valores n\u00e3o ser\u00e3o somados.`,()=>{
+        if(capexZeevApproveId===zeevApproveId)saveCapexItem({...options,valorCompraConfirmado:+comparison.compra});
+      });
+      return;
+    }
     if(error||!data?.ids?.length){toast(error?.message||'N\u00e3o foi poss\u00edvel confirmar o registro por parcelas.');return;}
     const refreshed=await db.from('capex_itens').select(CAPEX_ITEM_LIST_COLUMNS).in('id',data.ids);
     for(const item of refreshed.data||[]){

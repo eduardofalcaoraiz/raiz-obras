@@ -4,7 +4,7 @@ begin;
 
 create or replace function public.capex_registrar_por_vencimento(
   p_fila_id bigint, p_compra_tr bigint, p_unidade text, p_pedido text,
-  p_total numeric, p_setor text, p_unidades jsonb, p_solicitante jsonb
+  p_total numeric, p_setor text, p_unidades jsonb, p_solicitante jsonb, p_valor_compra_confirmado numeric
 ) returns jsonb
 language plpgsql security invoker set search_path = public, pg_temp
 as $$
@@ -31,6 +31,7 @@ declare
   linked_purchase jsonb;
   parent_data jsonb;
   parent_used boolean := false;
+  financial_override boolean := false;
   total numeric := 0;
   linked_at timestamptz := now();
   actor text := coalesce(auth.jwt()->>'email','');
@@ -97,10 +98,17 @@ begin
     parent_parts := coalesce(parent_data->'financeirosVinculados',parent_data->'financeiros_vinculados',parent_data->'trsFinanceiros','[]'::jsonb);
     if parent.situacao = 'Cancelado' or parent_data ? 'alocacaoParcelas' or parent_data ? 'rateio'
        or parent_parts <> '[]'::jsonb or not coalesce(parent.ano = any(years),false)
-       or coalesce(parent.orcamento,0) not in (0,total)
        or (coalesce(parent_data->'validacaoManual','{}'::jsonb) ?| array['orcamento','valor','valorTotal']
            and coalesce(parent_data->'validacaoManual'->>'origem','') not in ('consolidacao_automatica_compra_financeiro','auditoria_duplicidades_capex_2026')) then
       raise exception 'A compra tem valor, ciclo ou vinculos que precisam de revisao antes de distribuir as parcelas.';
+    end if;
+    if coalesce(parent.orcamento,0) > total then
+      raise exception 'O financeiro e inferior a compra. Verifique se o saldo sera faturado em outro TR.';
+    end if;
+    financial_override := coalesce(parent.orcamento,0) not in (0,total);
+    if financial_override and p_valor_compra_confirmado is distinct from parent.orcamento then
+      raise exception using errcode='P2026', message='O financeiro difere do valor da compra.',
+        detail=jsonb_build_object('compra',parent.orcamento,'financeiro',total)::text;
     end if;
     linked_purchase := jsonb_build_object('tr',p_compra_tr,'capex_item_id',parent.id,'descricao',parent.pedido,'encontrado',true);
   end if;
@@ -119,7 +127,8 @@ begin
         ticket_raiz_dados = parent_data || (item_data - 'compraVinculada' - 'solicitante') || jsonb_build_object(
           'financeirosVinculados',jsonb_build_array(jsonb_build_object('tr',z.zeev_instance_id,'valor',parcel_value,'status','Em Andamento','pedido',p_pedido,'origem','capex_por_vencimento')),
           'valorTotalFinanceiros',parcel_value,
-          'consolidacaoFinanceira',jsonb_build_object('trCompra',p_compra_tr,'valorCompraOriginal',parent.orcamento,'situacaoCompraOriginal',parent.situacao,'regraValor','parcela_por_vencimento','valorFinal',parcel_value)),
+          'consolidacaoFinanceira',jsonb_build_object('trCompra',p_compra_tr,'valorCompraOriginal',parent.orcamento,'situacaoCompraOriginal',parent.situacao,'regraValor','parcela_por_vencimento','valorFinal',parcel_value,
+            'valorFinanceiroTotal',total,'prioridadeFinanceiroConfirmada',financial_override,'confirmadoPor',case when financial_override then actor end,'confirmadoEm',case when financial_override then linked_at end)),
         updated_at = linked_at
       where id = parent.id returning id into strict parcel_id;
       parent_used := true;
@@ -144,8 +153,8 @@ begin
 end;
 $$;
 
-revoke all on function public.capex_registrar_por_vencimento(bigint,bigint,text,text,numeric,text,jsonb,jsonb) from public;
-grant execute on function public.capex_registrar_por_vencimento(bigint,bigint,text,text,numeric,text,jsonb,jsonb) to authenticated;
+revoke all on function public.capex_registrar_por_vencimento(bigint,bigint,text,text,numeric,text,jsonb,jsonb,numeric) from public;
+grant execute on function public.capex_registrar_por_vencimento(bigint,bigint,text,text,numeric,text,jsonb,jsonb,numeric) to authenticated;
 
 -- The existing synchronizer refreshes payment data from the whole TR. Keep
 -- each registered installment's original schedule and canonical queue anchor.
