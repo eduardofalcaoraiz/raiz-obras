@@ -1136,6 +1136,7 @@ select.multi-unit-select{display:none!important}
 .unicard:hover{transform:translateY(-3px);box-shadow:0 10px 28px -16px rgba(23,60,52,.4)}
 
 .overlay{position:fixed;inset:0;background:rgba(15,42,36,.5);display:none;align-items:center;justify-content:center;padding:24px;z-index:50}
+#confirm-overlay.confirm-financial-value{z-index:70}
 
 .overlay.show{display:flex;animation:fade .25s ease both}
 
@@ -3688,7 +3689,7 @@ textarea.fi::placeholder{color:var(--muted);font-size:14px}
 
 <div class="overlay" id="confirm-overlay"><div class="modal" style="max-width:420px">
 
-  <div class="mhead"><h2 style="font-size:18px">Confirmar exclusão</h2><button class="x" onclick="closeConfirm()">×</button></div>
+  <div class="mhead"><h2 id="confirm-title" style="font-size:18px">Confirmar exclusão</h2><button class="x" onclick="closeConfirm()">×</button></div>
 
   <div class="mbody"><p id="confirm-msg" style="color:var(--muted);margin-bottom:22px"></p>
 
@@ -13163,7 +13164,7 @@ async function saveCapexItemLocked(options){if(!AccessControl.canEdit()){toast('
       }
       askConfirm(`Substituir o valor da compra (${fmt(comparison.compra)}) pelo valor do TR financeiro (${fmt(comparison.financeiro)}) e alocar as parcelas pelos vencimentos? Os valores n\u00e3o ser\u00e3o somados.`,()=>{
         if(capexZeevApproveId===zeevApproveId)saveCapexItem({...options,valorCompraConfirmado:+comparison.compra});
-      });
+      },{financialValue:true});
       return;
     }
     if(error||!data?.ids?.length){toast(error?.message||'N\u00e3o foi poss\u00edvel confirmar o registro por parcelas.');return;}
@@ -14429,7 +14430,19 @@ async function marcarPago(oid,i){return markPaymentPaid(oid,i);}
 
 let confirmCb=null;
 
-function askConfirm(msg,cb){document.getElementById("confirm-msg").textContent=msg;confirmCb=cb;document.getElementById("confirm-overlay").classList.add("show");}
+function askConfirm(msg,cb,{financialValue=false}={}){
+  const overlay=document.getElementById('confirm-overlay');
+  const button=document.getElementById('confirm-ok');
+  document.getElementById('confirm-msg').textContent=msg;
+  document.getElementById('confirm-title').textContent=financialValue?'Confirmar valor financeiro':'Confirmar exclus\u00e3o';
+  button.classList.toggle('btn-primary',financialValue);
+  button.style.cssText=financialValue?'':'background:var(--danger);border-color:var(--danger);color:#fff';
+  button.innerHTML=financialValue?'Confirmar valor':'<span class="ic">&#128465;</span> Excluir';
+  overlay.classList.toggle('confirm-financial-value',financialValue);
+  confirmCb=cb;
+  overlay.classList.add('show');
+  if(financialValue)button.focus();
+}
 
 function closeConfirm(){document.getElementById("confirm-overlay").classList.remove("show");confirmCb=null;}
 
