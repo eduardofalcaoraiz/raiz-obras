@@ -26,6 +26,22 @@
     if(years.size>1)return {year:null,due:'',reason:'vencimentos em anos diferentes'};
     return {year:[...years][0]||null,due:dates.size===1?[...dates][0]:'',reason:years.size?'':'sem vencimento confirmado'};
   }
+  function installments(source){
+    const raw=source?.pagamento_json?.parcelas||source?.pagamento?.parcelas;
+    if(!Array.isArray(raw)||raw.length<2||raw.length>60)return [];
+    const seen=new Set(),parts=[];
+    for(const part of raw){
+      const numero=Number(part?.numero),valor=Number(part?.valor),vencimento=date(part?.vencimento||part?.data_vencimento);
+      const cents=Math.round(valor*100);
+      if(!Number.isSafeInteger(numero)||numero<1||seen.has(numero)||!vencimento||!Number.isSafeInteger(cents)||cents<1||Math.abs(valor*100-cents)>0.00001)return [];
+      seen.add(numero);
+      parts.push({numero,valor:cents/100,vencimento,ano:+vencimento.slice(0,4)});
+    }
+    return parts.sort((a,b)=>a.numero-b.numero);
+  }
+  function installmentDue(data){
+    return date(data?.alocacaoParcelas?.vencimento);
+  }
   function plan(items,mirror){
     const linked=new Set(),counts=new Map(),trOf=i=>String(i.ticket_raiz_instance_id||i.referencia||'').trim();
     for(const i of items){
@@ -43,7 +59,8 @@
     for(const i of items){
       const tr=trOf(i),d=i.ticket_raiz_dados||{};
       if(!/^\d+$/.test(tr)){stats.withoutTicket++;continue;}
-      const t=ticket(d,mirror.get(tr));
+      const allocationDue=installmentDue(d);
+      const t=allocationDue?{year:+allocationDue.slice(0,4)}:ticket(d,mirror.get(tr));
       if(!t.year){
         if(t.reason==='sem vencimento confirmado')stats.withoutDue++;
         else review.push({tr,reason:t.reason});
@@ -56,7 +73,7 @@
     }
     return {changes,review,stats};
   }
-  const api={date,ticket,plan};
+  const api={date,ticket,installments,installmentDue,plan};
   root.CapexCycle=api;
   if(typeof module!=='undefined')module.exports=api;
 })(typeof window==='undefined'?globalThis:window);

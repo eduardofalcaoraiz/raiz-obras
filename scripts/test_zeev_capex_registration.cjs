@@ -4,10 +4,13 @@ const { stripTypeScriptTypes } = require('node:module');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
+const { date } = require('./capex-cycle.js');
 
 const source = readFileSync(join(__dirname, '../supabase/functions/zeev-capex-sync/index.ts'), 'utf8');
 const start = source.indexOf('async function registerCapexItems(');
 const registration = stripTypeScriptTypes(source.slice(start, source.indexOf('\n}', start) + 2));
+const cycleStart = source.indexOf('function ticketCapexCycle(');
+const cycle = stripTypeScriptTypes(source.slice(cycleStart, source.indexOf('\n}', cycleStart) + 2));
 
 function fixture({ stored, budget = 100 } = {}) {
   const writes = [];
@@ -23,6 +26,9 @@ function fixture({ stored, budget = 100 } = {}) {
       return [];
     },
     ticketDigits: String,
+    dateOnly: date,
+    normKey: (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(),
+    fieldNames: (field) => [field.name, field.label].filter(Boolean),
     loadTicketsByIds: async () => new Map(stored ? [[123, stored]] : []),
     loadGenericTicketFromZeev: async (ticket) => {
       lookups.push(['generic', ticket.zeev_instance_id]);
@@ -35,7 +41,7 @@ function fixture({ stored, budget = 100 } = {}) {
     consolidateLinkedFinanceCapex: async () => ({ done: false }),
     capexPayloadFromTicket: (ticket) => ({ pedido: ticket.pedido, orcamento: budget, aprovado: true }),
   });
-  vm.runInContext(registration, ctx);
+  vm.runInContext(`${cycle}\n${registration}`, ctx);
   return {
     writes,
     lookups,
@@ -68,4 +74,13 @@ test('zero resolved budget neither inserts an approved item nor updates the queu
   assert.deepEqual(f.writes, []);
   assert.deepEqual(result.inserted, []);
   assert.deepEqual(result.skipped, [{ tr: 123, reason: 'valor_nao_encontrado_no_zeev' }]);
+});
+
+test('legacy batch leaves multi-year installments for the transactional registration flow', async () => {
+  const f = fixture({ stored: { zeev_instance_id: 123, pedido: 'Servico', pagamento_json: { parcelas: [
+    { numero: 1, vencimento: '2026-12-20', valor: 50 },
+    { numero: 2, vencimento: '2027-01-20', valor: 50 },
+  ] } } });
+  assert.deepEqual((await f.run()).skipped, [{ tr: 123, reason: 'vencimentos_do_ciclo_a_conferir' }]);
+  assert.deepEqual(f.writes, []);
 });
