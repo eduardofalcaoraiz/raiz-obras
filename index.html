@@ -4133,17 +4133,25 @@ const db=supabase.createClient(SUPA_URL,SUPA_ANON);
 async function selectAllRows(table,opts){
   opts=opts||{};
   const pageSize=opts.pageSize||1000;
-  let from=0,rows=[];
+  let from=0,rows=[],cursor=null;
   while(true){
     let q=db.from(table).select(opts.columns||'*');
     if(opts.statusIn)q=q.in('status',opts.statusIn);
     if(opts.order)q=q.order(opts.order,{ascending:opts.ascending!==false});
-    q=q.range(from,from+pageSize-1);
+    if(opts.keysetId){
+      if(cursor!==null)q=q.lt('id',cursor);
+      q=q.limit(pageSize);
+    }else q=q.range(from,from+pageSize-1);
+    if(opts.timeoutMs)q=q.abortSignal(AbortSignal.timeout(opts.timeoutMs));
     const{data,error}=await q;
     if(error)return{data:rows,error};
     rows=rows.concat(data||[]);
     if(!data||data.length<pageSize)break;
-    from+=pageSize;
+    if(opts.keysetId){
+      const next=Number(data.at(-1)?.id);
+      if(!Number.isSafeInteger(next)||(cursor!==null&&next>=cursor))return{data:rows,error:new Error('Pagina da fila sem cursor valido.')};
+      cursor=next;
+    }else from+=pageSize;
   }
   return{data:rows,error:null};
 }
@@ -4177,25 +4185,38 @@ const CAPEX_ITEM_LIST_COLUMNS=[
   'realizado','observacoes','ticket_raiz_url','ticket_raiz_instance_id','origem','ticket_raiz_dados','aprovado','created_at','updated_at'
 ].join(',');
 
-async function loadCapexZeevSolicitacoes(){
-  const res=await selectAllRows('capex_zeev_solicitacoes',{columns:CAPEX_ZEEV_QUEUE_COLUMNS,order:'start_date_time',ascending:false,pageSize:1000,statusIn:['pendente','ignorado']});
-  if(res.error){
-    capexZeevLoadError=res.error.message||String(res.error);
-    return{data:capexZeevSolicitacoes||[],error:res.error};
+function capexZeevMergeQueue(rows,localEdits){
+  const previous=new Map(capexZeevSolicitacoes.map(row=>[+row.id,row]));
+  const next=new Map();
+  for(const row of rows){
+    const id=+row.id,old=previous.get(id);
+    next.set(id,localEdits.get(id)||(old&&old.updated_at===row.updated_at
+      ?{...old,...row,_searchHaystack:null}:{...row,_detailLoaded:false,_summaryLoaded:true}));
   }
-  capexZeevLoadError=null;
-  const rows=(res.data||[]).map(r=>({...r,_detailLoaded:false,_summaryLoaded:true}));
-  return{data:rows,error:null};
+  for(const [id,row] of localEdits)next.set(id,row);
+  return [...next.values()];
+}
+
+function capexZeevApplyQueueChange(row,changes){
+  Object.assign(row,changes);
+  row._searchHaystack=null;
+  capexZeevHiddenCache.delete(row);
+  const current=capexZeevSolicitacoes.find(r=>+r.id===+row.id);
+  if(current&&current!==row){Object.assign(current,changes,{_searchHaystack:null});capexZeevHiddenCache.delete(current);}
+  capexZeevQueueEdits?.set(+row.id,current||row);
 }
 
 async function ensureCapexZeevDetail(id){
-  const idx=(capexZeevSolicitacoes||[]).findIndex(x=>+x.id===+id);
-  const current=idx>=0?capexZeevSolicitacoes[idx]:null;
+  const current=capexZeevSolicitacoes.find(x=>+x.id===+id);
+  const userId=currentUser?.id;
   if(current?._detailLoaded)return current;
   try{
     const{data,error}=await db.from('capex_zeev_solicitacoes').select('*').eq('id',id).single();
     if(error)throw error;
-    const merged={...(current||{}),...(data||{}),_detailLoaded:true,_searchHaystack:null};
+    if(currentUser?.id!==userId)return null;
+    const idx=capexZeevSolicitacoes.findIndex(x=>+x.id===+id);
+    const edited=capexZeevQueueEdits?.get(+id);
+    const merged={...(idx>=0?capexZeevSolicitacoes[idx]:current||{}),...(data||{}),...edited,_detailLoaded:true,_searchHaystack:null};
     if(idx>=0)capexZeevSolicitacoes[idx]=merged;
     else capexZeevSolicitacoes.push(merged);
     return merged;
@@ -4207,9 +4228,10 @@ async function ensureCapexZeevDetail(id){
 }
 
 async function refreshCapexZeevSyncState(){
-  const{data,error}=await selectAllRows('zeev_sync_state',{order:'id',pageSize:50});
+  const userId=currentUser?.id;
+  const{data,error}=await db.from('zeev_sync_state').select('*').eq('id','zeev-capex').abortSignal(AbortSignal.timeout(8000)).maybeSingle();
   if(error){console.warn('refreshCapexZeevSyncState:',error);return capexZeevSyncState;}
-  capexZeevSyncState=(data||[]).find(r=>r.id==='zeev-capex')||null;
+  if(currentUser?.id===userId)capexZeevSyncState=data||null;
   return capexZeevSyncState;
 }
 
@@ -4221,36 +4243,77 @@ function isCapexViewActive(){
   return document.querySelector('.view.active')?.id==='view-esfera'&&curEsfera==='capex';
 }
 
-async function refreshCapexZeevQueue(opts){
-  opts=opts||{};
-  if(capexZeevLoading&&!opts.force)return capexZeevLoading;
+let capexZeevQueueComplete=false,capexZeevQueueEdits=null;
+
+function repaintCapexQueue(){
+  if(!isRegistrosViewActive())return;
+  const input=document.getElementById('capex-zeev-ticket-search');
+  const caret=document.activeElement===input&&input?[input.selectionStart,input.selectionEnd]:null;
+  renderRegistrosPendentes();
+  if(caret){
+    const next=document.getElementById('capex-zeev-ticket-search');
+    next?.focus({preventScroll:true});
+    next?.setSelectionRange(...caret);
+  }
+}
+
+function refreshCapexZeevQueue(){
+  if(capexZeevLoading)return capexZeevLoading;
+  const userId=currentUser?.id;
+  const edits=new Map();
+  capexZeevQueueEdits=edits;
+  capexZeevLoadError=null;
+  refreshCapexZeevSyncState().then(()=>{
+    const host=document.getElementById('capex-zeev-sync-host');
+    if(host&&isRegistrosViewActive())host.innerHTML=renderCapexZeevSyncStatus();
+  }).catch(e=>console.warn('refreshCapexZeevSyncState:',e));
+  const inSession=()=>currentUser?.id===userId&&capexZeevQueueEdits===edits;
   capexZeevLoading=(async()=>{
-    await refreshCapexZeevSyncState().catch(e=>console.warn('refreshCapexZeevSyncState:',e));
-    const{data,error}=await loadCapexZeevSolicitacoes();
+    if(!capexZeevLoaded){
+      const first=await db.from('capex_zeev_solicitacoes').select(CAPEX_ZEEV_QUEUE_COLUMNS).eq('status','pendente')
+        .order('start_date_time',{ascending:false,nullsFirst:false}).order('id',{ascending:false})
+        .limit(72).abortSignal(AbortSignal.timeout(12000));
+      if(!inSession())return [];
+      if(first.error)throw first.error;
+      if(first.data?.length){
+        capexZeevSolicitacoes=capexZeevMergeQueue(first.data,edits);
+        capexZeevLoaded=true;
+        repaintCapexQueue();
+      }
+    }
+    const{data,error}=await selectAllRows('capex_zeev_solicitacoes',{
+      columns:CAPEX_ZEEV_QUEUE_COLUMNS,order:'id',ascending:false,keysetId:true,
+      pageSize:300,statusIn:['pendente','ignorado'],timeoutMs:12000
+    });
+    if(!inSession())return [];
     if(error)throw error;
-    capexZeevSolicitacoes=data||[];
+    capexZeevSolicitacoes=capexZeevMergeQueue(data||[],edits);
     capexZeevLastSyncStamp=capexZeevSyncStamp(capexZeevSyncState)||capexZeevLastSyncStamp;
     capexZeevRecordQueueNotifications(capexZeevSolicitacoes);
     capexZeevLoaded=true;
+    capexZeevQueueComplete=true;
     CapexReviews.refreshCount().catch(()=>{});
     updateNavBadge();
     return capexZeevSolicitacoes;
   })().catch(error=>{
+    if(!inSession())return [];
     capexZeevLoadError=error?.message||String(error);
     console.warn('refreshCapexZeevQueue:',error);
     updateNavBadge();
     return capexZeevSolicitacoes||[];
-  }).finally(()=>{capexZeevLoading=null;});
+  }).finally(()=>{
+    if(!inSession())return;
+    capexZeevLoading=null;
+    capexZeevQueueEdits=null;
+    repaintCapexQueue();
+  });
   return capexZeevLoading;
 }
 
 function scheduleCapexZeevWarmLoad(delay){
   setTimeout(()=>{
     if(!capexZeevLoaded&&!capexZeevLoading){
-      refreshCapexZeevQueue().then(()=>{
-        if(isRegistrosViewActive())renderRegistrosPendentes();
-        else updateNavBadge();
-      });
+      refreshCapexZeevQueue();
     }
   },delay||250);
 }
@@ -4267,6 +4330,7 @@ async function loadCapexData(opts){
     if(ciRes.error)throw ciRes.error;
     if(csRes.error)throw csRes.error;
     capexItens=normalizeCapexItensList((ciRes.data||[]).map(r=>({...r,_docsLoaded:false})));
+    capexUnitInferenceIndex=null;
     capexSaldos=(csRes.data||[]).map(r=>({...r,ano:+r.ano||new Date().getFullYear(),valor:+r.valor||0}));
     capexDataLoaded=true;
     return{ok:true,itens:capexItens.length,saldos:capexSaldos.length};
@@ -4280,6 +4344,10 @@ async function loadCapexData(opts){
 
 function scheduleCapexDataWarmLoad(delay){
   setTimeout(()=>{
+    if(isRegistrosViewActive()&&capexZeevLoading){
+      capexZeevLoading.then(()=>scheduleCapexDataWarmLoad(300));
+      return;
+    }
     if(!capexDataLoaded&&!capexDataLoading){
       loadCapexData().then(()=>{if(isCapexViewActive())renderCapexView();}).catch(()=>{});
     }
@@ -6846,7 +6914,15 @@ function pageJump(pos){
 
 
 let uniNavigationVersion=0;
+let appEarlyQueueBoot=null,appEarlyNavigationVersion=0;
 function go(view){
+  const navigation=++appEarlyNavigationVersion;
+  if(appEarlyQueueBoot&&view!=='registros'){
+    if(!AccessControl.allowedView(view)){AccessControl.enter(view);return;}
+    toast('Carregando os dados desta tela...');
+    appEarlyQueueBoot.then(ready=>{if(ready&&navigation===appEarlyNavigationVersion)go(view);});
+    return;
+  }
   if(!AccessControl.enter(view))return;
   uniNavigationVersion++;
 
@@ -7212,7 +7288,7 @@ let capexZeevSearchQuery='';
 let capexZeevTypeFilter='todos';
 let capexZeevRequesterExcluded=new Set();
 let capexZeevPage=0;
-const CAPEX_ZEEV_PAGE_SIZE=80;
+const CAPEX_ZEEV_PAGE_SIZE=24;
 let capexZeevReturnState=null;
 let capexZeevStateRestored=false;
 let capexCardDescriptionOpen=new Set();
@@ -7579,8 +7655,13 @@ function capexZeevIsHiddenFromPending(z){
   return statusText.includes('rejeit')||statusText.includes('reprov')||statusText.includes('cancelad');
 }
 
+const capexZeevHiddenCache=new WeakMap();
 function capexZeevPendingList(){
-  return(capexZeevSolicitacoes||[]).filter(z=>String(z.status||'pendente')==='pendente'&&!capexZeevIsHiddenFromPending(z)).sort((a,b)=>String(b.start_date_time||'').localeCompare(String(a.start_date_time||''))||(+b.zeev_instance_id||0)-(+a.zeev_instance_id||0));
+  return(capexZeevSolicitacoes||[]).filter(z=>{
+    if(String(z.status||'pendente')!=='pendente')return false;
+    if(!capexZeevHiddenCache.has(z))capexZeevHiddenCache.set(z,capexZeevIsHiddenFromPending(z));
+    return !capexZeevHiddenCache.get(z);
+  }).sort((a,b)=>String(b.start_date_time||'').localeCompare(String(a.start_date_time||''))||(+b.zeev_instance_id||0)-(+a.zeev_instance_id||0));
 }
 
 function capexZeevNotCapexList(){
@@ -7888,7 +7969,17 @@ function capexZeevTakeStoredReturnState(){
   }catch(e){return null;}
 }
 
+let capexZeevSearchTimer;
+function queueCapexZeevSearch(v){
+  capexZeevSearchQuery=String(v||'').slice(0,120);
+  capexZeevPage=0;
+  capexZeevPersistViewState();
+  clearTimeout(capexZeevSearchTimer);
+  capexZeevSearchTimer=setTimeout(()=>{if(isRegistrosViewActive())renderCapexZeevResults();},120);
+}
+
 function setCapexZeevSearch(v){
+  clearTimeout(capexZeevSearchTimer);
   capexZeevSearchQuery=String(v||'').slice(0,120);
   capexZeevPage=0;
   capexZeevPersistViewState();
@@ -8196,8 +8287,7 @@ async function capexZeevLiveRefreshTick(){
     const after=capexZeevSyncStamp(capexZeevSyncState);
     if(after&&after!==before){
       capexZeevLastSyncStamp=after;
-      await refreshCapexZeevQueue({force:true});
-      if(isRegistrosViewActive())renderRegistrosPendentes();
+      await refreshCapexZeevQueue();
     }else{
       renderCapexZeevNotificationBell();
     }
@@ -8461,7 +8551,7 @@ async function capexConsolidateLinkedFinanceIntoPurchase({zeevRow,obj,compraVinc
   if(queueError)throw queueError;
   const idx=(capexItens||[]).findIndex(row=>+row.id===+parent.id);
   if(idx>=0)capexItens[idx]=normalizeCapexRateioItem({...capexItens[idx],orcamento:finalValue,ticket_raiz_dados:nextDados});
-  Object.assign(zeevRow,queuePatch);
+  capexZeevApplyQueueChange(zeevRow,queuePatch);
   return{done:true,parentId:parent.id,finalValue};
 }
 
@@ -9772,7 +9862,6 @@ function capexStageForSummary(z){
 }
 
 function renderCapexZeevCards(pend){
-  capexUnitInferenceIndex=null;
   return pend.map(z=>{
     const id=+z.id;
     const code=escHtml(z.zeev_instance_id||id);
@@ -9949,9 +10038,7 @@ function capexZeevResultsHtml(pend,total){
     const pager=renderCapexZeevPager(filteredTotal);
     return`${pager}<div class="capex-zeev-list">${cards}</div>${pager}`;
   }
-  if(capexZeevLoadError){
-    return`<div class="capex-zeev-empty" style="border-color:#C0392B;color:#7A1F18;background:#FFF7F4"><b>Falha ao carregar a fila do Ticket Raiz.</b><br>${escHtml(capexZeevLoadError)}<br>Os dados nao foram apagados; a plataforma apenas nao conseguiu carregar a lista completa agora. Tente atualizar ou acione a automacao novamente.</div>`;
-  }
+  if(capexZeevLoadError||!capexZeevQueueComplete)return'';
   if(capexZeevHasSearch()||capexZeevTypeFilter!=='todos'||capexZeevHasRequesterFilter()){
     const tipo=capexZeevTypeFilter!=='todos'?` em ${capexZeevTypeLabel(capexZeevTypeFilter).toLowerCase()}`:'';
     const solicitantes=capexZeevHasRequesterFilter()?' e solicitantes selecionados':'';
@@ -10041,7 +10128,7 @@ function renderCapexZeevResults(){
 function renderCapexZeevQueue(){
   capexZeevRestorePersistedState();
   if(!capexZeevLoaded&&!capexZeevLoadError){
-    if(!capexZeevLoading)refreshCapexZeevQueue().then(()=>{if(isRegistrosViewActive())renderRegistrosPendentes();}).catch(()=>{});
+    if(!capexZeevLoading)refreshCapexZeevQueue();
     return`<section class="capex-zeev-panel">
       <div class="capex-zeev-head">
         <div><div class="capex-zeev-title">Registros pendentes do Ticket Raiz</div><div class="capex-zeev-sub">Solicitacoes marcadas como CAPEX no Zeev. A fila esta sendo carregada sem travar a plataforma.</div></div>
@@ -10050,7 +10137,7 @@ function renderCapexZeevQueue(){
           <button class="btn btn-ghost btn-sm" onclick="syncZeevCapexNow()">Atualizar Zeev</button>
         </div>
       </div>
-      ${renderCapexZeevSyncStatus()}
+      <div id="capex-zeev-sync-host">${renderCapexZeevSyncStatus()}</div>
       ${capexLoadingPanel('Preparando fila do Ticket Raiz','A plataforma esta conferindo a nuvem e mantem a tela leve enquanto isso.')}
     </section>`;
   }
@@ -10066,17 +10153,18 @@ function renderCapexZeevQueue(){
         <div id="capex-zeev-notification-host">${renderCapexZeevNotificationBellHtml()}</div>
         <span class="capex-zeev-pill" id="capex-zeev-visible-count">${capexZeevCountText(pend.length,allPend.length)}</span>
         <span class="capex-zeev-pill" id="capex-queue-final-count">${ready} com status de valor final</span>
-        <button class="btn btn-ghost btn-sm" onclick="openCapexNotCapexModal()">NÃO É CAPEX (${ignored})</button>
+        <button class="btn btn-ghost btn-sm" ${capexZeevQueueComplete?'':'disabled'} onclick="openCapexNotCapexModal()">NÃO É CAPEX (${ignored})</button>
         <button class="btn btn-ghost btn-sm" onclick="syncZeevCapexNow()">Atualizar Zeev</button>
       </div>
     </div>
-    ${renderCapexZeevSyncStatus()}
+    <div id="capex-zeev-sync-host">${renderCapexZeevSyncStatus()}</div>
+    ${capexZeevLoadError?`<div class="capex-zeev-empty" role="status">A fila completa n&atilde;o carregou. Os registros j&aacute; carregados permanecem dispon&iacute;veis. <button class="btn btn-ghost btn-sm" onclick="retryCapexZeevQueue()">Tentar de novo</button></div>`:!capexZeevQueueComplete?capexLoadingPanel('Carregando o restante da fila','A busca e os totais ainda consideram apenas os tickets carregados.'):''}
     <div id="capex-queue-dashboard" class="dash-host">${Dashboards.queue(pend)}</div>
     <div class="capex-zeev-tools">
       <div class="capex-zeev-search">
         <label for="capex-zeev-ticket-search">Buscar por TR ou texto</label>
         <div class="capex-zeev-search-row">
-          <input id="capex-zeev-ticket-search" type="search" value="${escHtml(capexZeevSearchQuery)}" placeholder="TR, unidade, fornecedor, pedido, solicitante..." autocomplete="off" oninput="setCapexZeevSearch(this.value)" onkeydown="capexZeevSearchKey(event)">
+          <input id="capex-zeev-ticket-search" type="search" value="${escHtml(capexZeevSearchQuery)}" placeholder="TR, unidade, fornecedor, pedido, solicitante..." autocomplete="off" oninput="queueCapexZeevSearch(this.value)" onkeydown="capexZeevSearchKey(event)">
           <button class="btn btn-ghost btn-sm" id="capex-zeev-clear" style="${capexZeevHasSearch()?'':'display:none'}" onclick="setCapexZeevSearch('')">Limpar</button>
         </div>
       </div>
@@ -10085,6 +10173,11 @@ function renderCapexZeevQueue(){
     </div>
     <div id="capex-zeev-results">${capexZeevResultsHtml(pend,allPend.length)}</div>
   </section>`;
+}
+
+function retryCapexZeevQueue(){
+  refreshCapexZeevQueue();
+  repaintCapexQueue();
 }
 
 function renderRegistrosPendentes(){
@@ -10196,7 +10289,7 @@ async function ignoreCapexZeev(id){
     const payload={status:'ignorado',ignorado_por:currentUser?.email||'',ignorado_em:new Date().toISOString()};
     const{error}=await db.from('capex_zeev_solicitacoes').update(payload).eq('id',id).eq('status','pendente');
     if(error){toast('Erro ao marcar como NÃO É CAPEX: '+error.message);return;}
-    Object.assign(z,payload);
+    capexZeevApplyQueueChange(z,payload);
     renderCapexZeevCurrentView();
     toast('Ticket Raiz marcado como NÃO É CAPEX.');
   });
@@ -10210,7 +10303,7 @@ async function restoreCapexZeev(id,openAfter){
     const payload={status:'pendente',ignorado_por:null,ignorado_em:null};
     const{error}=await db.from('capex_zeev_solicitacoes').update(payload).eq('id',id).eq('status','ignorado');
     if(error){toast('Erro ao voltar Ticket Raiz para CAPEX: '+error.message);return;}
-    Object.assign(z,payload);
+    capexZeevApplyQueueChange(z,payload);
     closeCapexNotCapexModal();
     renderCapexZeevCurrentView();
     toast('Ticket Raiz voltou para a fila de CAPEX.');
@@ -10303,6 +10396,10 @@ function capexZeevDocsPreviewHtml(z){
 
 async function openCapexZeevDestination(id){
   if(!AccessControl.canEdit()){toast('Sem permissao para aprovar.');return;}
+  if(appEarlyQueueBoot){
+    toast('Carregando as unidades e os destinos do registro...');
+    if(!await appEarlyQueueBoot||!isRegistrosViewActive())return;
+  }
   let z=capexZeevSolicitacoes.find(x=>+x.id===+id);
   z=await ensureCapexZeevDetail(id)||z;
   if(!z){toast('Ticket Raiz nao encontrado.');return;}
@@ -10412,7 +10509,7 @@ async function saveCapexZeevRealEstateApproval(){
     const upd={status:'aprovado',aprovado_por:currentUser?.email||'',aprovado_em:new Date().toISOString()};
     const{error:zeevErr}=await db.from('capex_zeev_solicitacoes').update(upd).eq('id',id).eq('status','pendente');
     if(zeevErr)throw zeevErr;
-    Object.assign(z,upd);
+  capexZeevApplyQueueChange(z,upd);
     closeCapexZeevRealEstateApproval(true);
     renderCapexZeevCurrentView();
     if(document.querySelector('.view.active')?.id==='view-realestate')renderRealEstate();
@@ -10567,7 +10664,7 @@ async function saveCapexZeevObraApproval(){
     const upd={status:'aprovado',aprovado_por:currentUser?.email||'',aprovado_em:new Date().toISOString()};
     const{error:zeevErr}=await db.from('capex_zeev_solicitacoes').update(upd).eq('id',id).eq('status','pendente');
     if(zeevErr){toast('Pagamento criado, mas houve erro ao baixar o Ticket Raiz da fila: '+zeevErr.message);return;}
-    Object.assign(z,upd);
+  capexZeevApplyQueueChange(z,upd);
     closeCapexZeevObraApproval(true);
     renderCapexZeevCurrentView();
     toast(capexZeevIsCompra(z)?'Compra registrada na lista de pagamentos, aguardando TR financeiro.':'Ticket Raiz registrado como pagamento da obra'+(result?.docsImported?` com ${result.docsImported} arquivo${result.docsImported!==1?'s':''}.`:'.'));
@@ -12940,7 +13037,7 @@ async function capexCheckPendingBeforeSave(id){
   if(error){toast('Nao consegui conferir o status atual do ticket. Tente novamente.');return false;}
   if(!data||data.status!=='pendente'||data.capex_item_id){
     const local=capexZeevSolicitacoes.find(x=>+x.id===+id);
-    if(local&&data)Object.assign(local,data);
+    if(local&&data)capexZeevApplyQueueChange(local,data);
     toast('Este ticket ja foi tratado em outra sessao. Nenhum registro foi alterado.');
     return false;
   }
@@ -13064,7 +13161,7 @@ async function saveCapexItemLocked(options){if(!AccessControl.canEdit()){toast('
       const i=capexItens.findIndex(record=>+record.id===+item.id);
       if(i>=0)capexItens[i]=normalizeCapexRateioItem(item);else capexItens.unshift(normalizeCapexRateioItem(item));
     }
-    Object.assign(zeevRow,{status:'aprovado',capex_item_id:data.ids[0]});
+    capexZeevApplyQueueChange(zeevRow,{status:'aprovado',capex_item_id:data.ids[0]});
     closeCapexItemModal(true);
     renderCapexZeevCurrentView();
     toast(refreshed.error?'Parcelas registradas. Atualize a p\u00e1gina para ver os ciclos.':`${data.ids.length} parcelas registradas nos ciclos dos seus vencimentos.`);
@@ -13151,7 +13248,7 @@ async function saveCapexItemLocked(options){if(!AccessControl.canEdit()){toast('
         const upd={status:'aprovado',capex_item_id:first.id,aprovado_por:currentUser?.email||'',aprovado_em:new Date().toISOString()};
         const{error:zeevErr}=await db.from('capex_zeev_solicitacoes').update(upd).eq('id',zeevApproveId).eq('status','pendente');
         if(zeevErr){toast('Rateio criado, mas houve erro ao vincular Ticket Raiz: '+zeevErr.message);return;}
-        Object.assign(zeevRow,upd);
+        capexZeevApplyQueueChange(zeevRow,upd);
       }
       if(obraVinculada&&paymentSource)await capexEnsureObraPaymentForTicket(obraVinculada,paymentSource);
       closeCapexItemModal(true);
@@ -13172,7 +13269,7 @@ async function saveCapexItemLocked(options){if(!AccessControl.canEdit()){toast('
       const upd={status:'aprovado',capex_item_id:data.id,aprovado_por:currentUser?.email||'',aprovado_em:new Date().toISOString()};
       const{error:zeevErr}=await db.from('capex_zeev_solicitacoes').update(upd).eq('id',zeevApproveId).eq('status','pendente');
       if(zeevErr){toast('Pedido criado, mas houve erro ao vincular Ticket Raiz: '+zeevErr.message);return;}
-      Object.assign(zeevRow,upd);
+      capexZeevApplyQueueChange(zeevRow,upd);
     }
     if(obraVinculada&&paymentSource)await capexEnsureObraPaymentForTicket(obraVinculada,paymentSource);
 
@@ -17264,29 +17361,27 @@ async function loadFromDB(){
 
   try{
 
-    const{data:od,error}=await selectAllRows('obras',{order:'id'});
-
-    if(error)throw error;
-
     // Empty authorized sets are valid; never retain records from an earlier session.
 
-    const[pagR,aprR,cntrR,catR,uniR,cnpjR]=await Promise.all([
+    const[obrasR,pagR,aprR,cntrR,catR,uniR,cnpjR]=await Promise.all([
 
-      selectAllRows('pagamentos',{columns:PAYMENT_LIST_COLUMNS,order:'id'}),
+      selectAllRows('obras',{order:'id',timeoutMs:18000}),
+      selectAllRows('pagamentos',{columns:PAYMENT_LIST_COLUMNS,order:'id',timeoutMs:18000}),
 
-      selectAllRows('aportes',{order:'id'}),
+      selectAllRows('aportes',{order:'id',timeoutMs:18000}),
 
-      selectAllRows('contratos',{order:'id'}),
+      selectAllRows('contratos',{order:'id',timeoutMs:18000}),
 
-      selectAllRows('categorias',{order:'id'}),
+      selectAllRows('categorias',{order:'id',timeoutMs:18000}),
 
-      selectAllRows('unidades',{order:'id'}),
+      selectAllRows('unidades',{order:'id',timeoutMs:18000}),
 
-      selectAllRows('fornecedores_cnpj')
+      selectAllRows('fornecedores_cnpj',{timeoutMs:18000})
 
     ]);
 
-    for(const r of [pagR,aprR,cntrR,catR])if(r.error)throw r.error;
+    for(const r of [obrasR,pagR,aprR,cntrR,catR,uniR])if(r.error)throw r.error;
+    const od=obrasR.data;
     paymentBaselines.clear();aporteBaselines.clear();
     const groupByObra=rows=>{
       const grouped=new Map();
@@ -17350,12 +17445,6 @@ async function loadFromDB(){
       for(const p of o.pag)paymentSnapshot(o,p,paymentRawById.get(p.dbId));
       aporteBaselines.set(o.id,new Map(o.aportes.map(a=>[a.dbId,aporteRow(o,a)])));
     }
-    capexDataLoaded=false;
-    capexZeevLoaded=false;
-    refreshCapexZeevSyncState().then(()=>updateNavBadge()).catch(()=>{});
-    scheduleCapexDataWarmLoad(80);
-    scheduleCapexZeevWarmLoad(160);
-
   }catch(e){console.error('[loadFromDB] Erro:',e);throw e;}
 
 }
@@ -20992,6 +21081,8 @@ async function onLogin(user){
   document.getElementById('app').style.display='none';
   obras=[];unidades=[];realEstateImoveis=[];realEstateSublocacoes=[];CNPJS={};FORN_DATA={};
   capexItens=[];capexSaldos=[];capexZeevSolicitacoes=[];capexDataLoaded=false;capexZeevLoaded=false;
+  capexZeevSyncState=null;capexZeevLoadError=null;capexZeevQueueComplete=false;capexZeevQueueEdits=null;capexZeevLoading=null;
+  capexUnitInferenceIndex=null;
 
   // Query do perfil com tratamento de erro + retry único
   let profile=null,profileErr=null;
@@ -21059,22 +21150,29 @@ async function onLogin(user){
 
   // Carregar dados com feedback de erro
   const lo=document.getElementById('lo');
-  if(lo)lo.style.display='flex';
-  try{
-    await loadFromDB();
-    await loadInvestidores();
-    await loadRealEstate();
-  }catch(loadErr){
-    console.error('[onLogin] Erro ao carregar dados:',loadErr);
-    toast('Aviso: alguns dados não carregaram. Tente recarregar a página.');
-  }finally{
-    if(lo)lo.style.display='none';
-  }
+  const earlyQueue=/^#app\/registros(?:\?|$)/.test(location.hash)&&AccessControl.can('registros');
+  if(lo)lo.style.display=earlyQueue?'none':'flex';
+  const core=Promise.resolve().then(async()=>{
+    const results=await Promise.allSettled([loadFromDB(),loadInvestidores(),loadRealEstate()]);
+    const failed=results.find(r=>r.status==='rejected');
+    if(failed){console.error('[onLogin] Erro ao carregar dados:',failed.reason);toast('Alguns dados n\u00e3o carregaram. Tente recarregar a p\u00e1gina.');}
+    return !failed;
+  });
+  if(earlyQueue){appEarlyQueueBoot=core;PlatformNav.restore();}
+  const ready=await core;
+  if(earlyQueue&&appEarlyQueueBoot===core)appEarlyQueueBoot=ready?null:core;
+  if(lo)lo.style.display='none';
 
   obras.forEach(o=>o.pag.forEach(p=>{if(p.nfTipo===undefined)p.nfTipo=p.comp?"NF-e":"Sem nota";}));
   renderEscolas();updateNavBadge();populateEscolasSelect();updateSideArt(["RAIZ"]);
-  RealEstatePropertyPage.restore();
-  if(!location.hash.startsWith('#realestate')&&!PlatformNav.restore())AccessControl.landing();
+  if(earlyQueue){
+    if(ready)repaintCapexQueue();
+  }else{
+    RealEstatePropertyPage.restore();
+    if(!location.hash.startsWith('#realestate')&&!PlatformNav.restore())AccessControl.landing();
+    scheduleCapexZeevWarmLoad(1400);
+  }
+  if(ready)scheduleCapexDataWarmLoad(2500);
 }
 
 
