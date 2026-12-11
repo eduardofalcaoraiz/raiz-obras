@@ -5,7 +5,7 @@ const uploaded=new Map();let seq=0,fail=false;
 const ctx={PDFLib,File,Blob,URL,console,crypto:require('crypto').webcrypto,inferType:n=>n.endsWith('.xml')?'application/xml':'application/pdf',capexZeevNormField:s=>String(s||'').toLowerCase().replace(/[^a-z0-9]/g,''),paymentDocUrlFileName:()=>'',paymentDocNorm:d=>d.name||'',paymentCompraLink:()=>null,cleanImpDocNumber:s=>s};
 ctx.structuredClone=structuredClone;
 vm.createContext(ctx);
-for(const name of ['paymentDocKey','paymentDocLogicalName','paymentDocsMatch','isZeevAuditDocClient','normalizePaymentDocs','paymentDocKindLabel','paymentIsFiscalDoc','paymentIsProofDoc','hydratePaymentDocs','applyPaymentHeavyRow','paymentAllDocs','paymentFileSha256']){
+for(const name of ['paymentDocKey','paymentDocLogicalName','paymentDocsMatch','isZeevAuditDocClient','normalizePaymentDocs','paymentHasFiscalIdentity','paymentDocKindLabel','paymentIsFiscalDoc','paymentIsProofDoc','hydratePaymentDocs','applyPaymentHeavyRow','paymentAllDocs','paymentFileSha256']){
  const re=new RegExp('(?:async )?function '+name+'\\('),start=html.search(re);assert(start>=0,name);
  const end=html.slice(start+1).search(/\n(?:async )?function /);vm.runInContext(html.slice(start,start+1+end),ctx);
 }

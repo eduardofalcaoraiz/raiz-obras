@@ -77,9 +77,14 @@
  function paymentTable(rows,key,limit=30){
   const ordered=rows.slice().sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999')||(b.value||0)-(a.value||0));
   const labels={paid:'Pago',overdue:'Vencido',today:'Vence hoje',upcoming:'A vencer',undated:'Sem vencimento',cancelled:'Cancelado',unclassified:'A classificar'};
-  const cells=ordered.map(r=>[cell(button(r.p.ben||'Sem fornecedor','payment',{id:r.o.id,index:r.i}),r.p.ben||'Sem fornecedor'),r.p.ticketRaiz||r.p.ticket_raiz||r.p.ref||'Sem referência',r.o.nome,date(r.due),cell(badge(labels[r.state],r.state==='overdue'?'red':r.state==='paid'?'green':'neutral'),labels[r.state]),cash(r.value)]);
-  if(key)exports.set(key,{headers:['Fornecedor','Referência','Obra','Vencimento','Situação','Valor'],rows:cells.map(r=>r.map(c=>typeof c==='object'?c.text:c))});
-  return table(['Fornecedor','Referência','Obra','Vencimento','Situação',{label:'Valor',money:true}],cells.slice(0,limit))+(cells.length>limit?note(`${limit} de ${cells.length} registros exibidos. A composição CSV contém todos os registros deste recorte.`):'');
+  const values=r=>[r.p.ben||'Sem fornecedor',r.p.ticketRaiz||r.p.ticket_raiz||r.p.ref||'Sem referência',r.o.nome,date(r.due),labels[r.state],r.value===null?'Não informado':r.value];
+  const exportRows=key?ordered.map(values):null;
+  if(key)exports.set(key,{headers:['Fornecedor','Referência','Obra','Vencimento','Situação','Valor'],rows:exportRows});
+  const cells=ordered.slice(0,limit).map((r,i)=>{
+   const [supplier,reference,work,due,state]=exportRows?exportRows[i]:values(r);
+   return [cell(button(supplier,'payment',{id:r.o.id,index:r.i}),supplier),reference,work,due,cell(badge(state,r.state==='overdue'?'red':r.state==='paid'?'green':'neutral'),state),cash(r.value)];
+  });
+  return table(['Fornecedor','Referência','Obra','Vencimento','Situação',{label:'Valor',money:true}],cells)+(ordered.length>limit?note(`${limit} de ${ordered.length} registros exibidos. A composição CSV contém todos os registros deste recorte.`):'');
  }
  function portfolio(list){
   if(!renderContext){const controls=document.getElementById('esf-acts');if(controls)controls.hidden=!AccessControl.canEdit(curEsfera);host('esf-kpis','');host('esf-alert','');return;}

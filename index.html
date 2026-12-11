@@ -4093,7 +4093,7 @@ textarea.fi::placeholder{color:var(--muted);font-size:14px}
 <link rel="stylesheet" href="scripts/real-estate-workspace.css?v=20260921-readable">
 <script src="scripts/payment-funding.js?v=20261118-edit-fix"></script>
 <script src="scripts/dashboard-data.js?v=20261104-funding"></script>
-<script src="scripts/dashboards.js?v=20261207-benfeitorias"></script>
+<script src="scripts/dashboards.js?v=20261210-performance"></script>
 <link rel="stylesheet" href="scripts/dashboards.css?v=20260921-readable">
 <script src="scripts/access-control.js?v=20261207-benfeitorias"></script>
 <script src="scripts/capex-cycle.js?v=20261210"></script>
@@ -11672,18 +11672,18 @@ function capexSaldoRow(ano,unidade){
 
 function capexSaldoRows(scope){
   scope=scope||{};
+  const unitKey=scope.unidade?capexUnitKey(scope.unidade):null;
   return capexSaldos.filter(r=>{
     if(scope.ano&&+r.ano!==+scope.ano)return false;
-    if(scope.unidade&&capexUnitKey(r.unidade)!==capexUnitKey(scope.unidade))return false;
+    if(unitKey!==null&&capexUnitKey(r.unidade)!==unitKey)return false;
     if(scope.marca&&capexSaldoMarca(r)!==scope.marca)return false;
     return true;
   });
 }
 
-function capexBudgetStats(its,scope){
+function capexBudgetStats(its,scope,rows=capexSaldoRows(scope)){
   const active=capexActiveItems(its||[]);
   const comprometido=active.reduce((a,i)=>a+(+i.orcamento||0),0);
-  const rows=capexSaldoRows(scope);
   const autorizado=rows.reduce((a,r)=>a+(+r.valor||0),0);
   const saldo=autorizado-comprometido;
   const usado=autorizado>0?Math.round(comprometido/autorizado*100):0;
@@ -12404,7 +12404,13 @@ function renderCapexBrands(){
 
   its.forEach(i=>{const m=extractMarca(i);if(!marcaMap[m])marcaMap[m]=[];marcaMap[m].push(i);});
 
-  capexSaldoRows({ano:capexDrillYear}).forEach(r=>{const m=capexSaldoMarca(r);if(m&&!marcaMap[m])marcaMap[m]=[];});
+  const budgetsByBrand=new Map();
+  capexSaldoRows({ano:capexDrillYear}).forEach(r=>{
+    const m=capexSaldoMarca(r);if(!m)return;
+    if(!marcaMap[m])marcaMap[m]=[];
+    if(!budgetsByBrand.has(m))budgetsByBrand.set(m,[]);
+    budgetsByBrand.get(m).push(r);
+  });
 
   if(capexShowEmpty)unidades.forEach(u=>{if(u.marca&&u.marca!=='—'&&!marcaMap[u.marca])marcaMap[u.marca]=[];});
 
@@ -12425,7 +12431,8 @@ function renderCapexBrands(){
 
     const regUnis=capexUnitsForMarca(m);
 
-    const saldoUnis=capexSaldoRows({ano:capexDrillYear,marca:m}).map(r=>r.unidade);
+    const brandBudgets=budgetsByBrand.get(m)||[];
+    const saldoUnis=brandBudgets.map(r=>r.unidade);
 
     const unitCount=new Set([...regUnis.map(u=>u.nome),...mi.map(i=>i.unidade),...saldoUnis].filter(Boolean).map(capexUnitKey)).size;
 
@@ -12437,7 +12444,7 @@ function renderCapexBrands(){
 
     const logo=brandLogoImg(m,'width:100%;height:100%;object-fit:contain');
 
-    const budget=capexBudgetStats(mi,{ano:capexDrillYear,marca:m});
+    const budget=capexBudgetStats(mi,null,brandBudgets);
     const main=capexBudgetMainInfo(budget,'Sem verba da marca');
     const mainColor=main.badgeClass==='danger'?'var(--danger)':(main.badgeClass==='ok'?'var(--ok)':bc);
     const execLabel=`${pct}% resolvido &middot; ${mc.ea} em andamento${mc.canc?` &middot; ${mc.canc} cancelado${mc.canc!==1?'s':''}`:''}`;
@@ -15751,14 +15758,12 @@ function saveObra(){
 /* ===== modais: pagamento ===== */
 
 let pagEditIdx=null;
+let pagFormVersion=0;
 
 function pmSubs(){}
 
 async function openPagModal(idx){if(!cur){toast("Abra uma obra.");return;}pagEditIdx=(typeof idx==="number")?idx:null;const g=v=>document.getElementById(v);
-  if(pagEditIdx!==null&&cur.pag[pagEditIdx]){
-    try{await ensurePaymentHeavyFields(cur.pag[pagEditIdx]);}catch(e){console.warn('ensurePaymentHeavyFields:',e);toast('Dados completos do pagamento ainda nao carregaram.');}
-  }
-
+  pagFormVersion++;
   if(g("pm-cat"))g("pm-cat").value=PAYMENT_CAT_DEFAULT;
 
   const _pagEditVal=pagEditIdx!==null?(cur.pag[pagEditIdx]?.pagn||''):_defaultPagadorObra(cur);
@@ -15785,9 +15790,11 @@ async function openPagModal(idx){if(!cur){toast("Abra uma obra.");return;}pagEdi
   }
 
   PaymentFunding.open(_pmCur,investidores,cur);
-  g("pag-overlay").classList.add("show");}
+  g("pag-overlay").classList.add("show");
+  if(_pmCur)ensurePaymentHeavyFields(_pmCur).catch(e=>console.warn('ensurePaymentHeavyFields:',e));
+}
 
-function closePagModal(){document.getElementById("pag-overlay").classList.remove("show");}
+function closePagModal(){pagFormVersion++;document.getElementById("pag-overlay").classList.remove("show");}
 
 function pmNfChange(){
   PaymentFunding.syncPolicy();
@@ -15885,7 +15892,8 @@ async function savePag(){
 }
 async function savePagForm(){if(!AccessControl.canEdit()){toast('Sem permissão para esta operação.');return;}let fundingInput;try{fundingInput=PaymentFunding.read();}catch(e){toast(e.message);return;}const g=v=>document.getElementById(v).value;const ben=g("pm-ben").trim();if(!ben){toast("Informe o beneficiário.");return;}const pmNfTipo=document.getElementById("pm-nf")?.value||'Sem nota';const nfNum=cleanImpDocNumber((document.getElementById("pm-nfnum")?.value||'').trim(),pmNfTipo);const cSeq=document.getElementById("pm-contrato")?.value||'';
   // Preserva tipoCusto existente se for mat/svc/eqp; senão marca como 'outros' (categorizado)
-  const oldPag=pagEditIdx!==null?cur.pag[pagEditIdx]:null;
+  const formObra=cur,formIndex=pagEditIdx,formVersion=pagFormVersion;
+  const oldPag=formIndex!==null?formObra.pag[formIndex]:null;
   const _existTipo=oldPag?(oldPag.tipoCusto||''):'';
   const tipoCusto=['material','servico','equipamento'].includes(_existTipo)?_existTipo:'outros';
   const stVal=oldPag?(oldPag.st||'PENDENTE'):'PENDENTE';
@@ -15894,15 +15902,23 @@ async function savePagForm(){if(!AccessControl.canEdit()){toast('Sem permissão 
   const emissao=(document.getElementById("pm-emissao")?.value||"").trim();const pagaEm=stVal==='PAGO'?(oldPag?.pagaEm||''):'';const escopoFin=document.getElementById("pm-escopo")?.value||"obra";const _pmCrRow=document.getElementById('pm-constr-row');const _pmCrSel=document.getElementById('pm-constr-sel');const _pmCrSeq=_pmCrRow&&_pmCrRow.style.display!=='none'&&_pmCrSel&&_pmCrSel.value?+_pmCrSel.value:null;const _pmTk=(document.getElementById('pm-ticket')?.value||'').trim().toUpperCase();const obj={ben,v:parseCurrency(g("pm-val")),ref:g("pm-ref").trim(),obs:g("pm-obs").trim(),nfNum,cat:PAYMENT_CAT_DEFAULT,sub:0,pagn:fundingInput.payer||g("pm-pag"),funding:fundingInput.funding,st:stVal,venc:g("pm-venc"),emissao,pagaEm,nfTipo:pmNfTipo,contratoSeq:cSeq?+cSeq:null,tipoCusto,escopoFin,construtora_seq:_pmCrSeq,ticketRaiz:_pmTk,compraVinculada:paymentCompraLink(oldPag)};
   if(stVal==='PAGO')obj.pagaEm=editedPaidDate;
   if(!(await applyPastDuePaidCheck(obj,obj.ref||obj.ben)))return;
+  if(oldPag){
+    try{await ensurePaymentHeavyFields(oldPag);}
+    catch(e){console.warn('ensurePaymentHeavyFields:',e);toast('Dados completos do pagamento ainda nao carregaram.');}
+  }
+  if(cur!==formObra||pagEditIdx!==formIndex||pagFormVersion!==formVersion||!document.getElementById('pag-overlay').classList.contains('show')||(oldPag&&formObra.pag[formIndex]!==oldPag))return;
 
   const wasEdit=pagEditIdx!==null;
-  if(pagEditIdx!==null){const old=cur.pag[pagEditIdx];cur.pag[pagEditIdx]={...old,...obj};sincronizaPagoObra(cur);}
+  if(pagEditIdx!==null){const old=cur.pag[pagEditIdx];cur.pag[pagEditIdx]={...old,...obj};}
 
   else{cur.pag.push({...obj,comp:""});pagEditIdx=cur.pag.length-1;}
   sincronizaPagoObra(cur);
 
-  if(!await persist(cur.id,{paymentOnly:true}))return;
-  closePagModal();renderObra();renderPainel();updateNavBadge();toast(wasEdit?"Pagamento atualizado":"Pagamento lançado");}
+  if(!await persist(formObra.id,{paymentOnly:true}))return;
+  if(pagFormVersion===formVersion)closePagModal();
+  if(cur===formObra)renderObra();
+  if(document.getElementById('view-esfera').classList.contains('active'))renderPainel();
+  updateNavBadge();toast(wasEdit?"Pagamento atualizado":"Pagamento lançado");}
 
 const paymentDocUploadLocks=new Set();
 
