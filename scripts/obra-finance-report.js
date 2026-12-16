@@ -1,9 +1,10 @@
 (function(root){
   'use strict';
+  const dashboard=typeof module==='object'&&module.exports?require('./dashboard-data.js'):root.DashboardData;
   const money=new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'});
   const cents=x=>Math.round((Number(x)||0)*100);
   const fmt=x=>money.format(x/100);
-  const work=p=>(p.escopoFin||p.escopo_fin||'obra')==='obra'&&!/cancel|exclu|rejeitad|reprovad/i.test(p.st||'');
+  const work=p=>(p.escopoFin||p.escopo_fin||'obra')==='obra'&&!/cancel|exclu|rejeitad|reprovad/i.test(p.st||'')&&!dashboard.isPaymentProvision(p);
   const paid=p=>/^(pago|quitado)$/i.test(String(p.st||'').trim());
   const paidDate=p=>p.pagaEm||p.paga_em;
   const supplierLink=p=>[p.contratoSeq,p.contrato_seq].find(v=>v!=null&&String(v).trim()!==''&&String(v)!=='0');

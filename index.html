@@ -4092,7 +4092,7 @@ textarea.fi::placeholder{color:var(--muted);font-size:14px}
 <link rel="stylesheet" href="scripts/real-estate-property-page.css?v=20260921-readable">
 <link rel="stylesheet" href="scripts/real-estate-workspace.css?v=20260921-readable">
 <script src="scripts/payment-funding.js?v=20261118-edit-fix"></script>
-<script src="scripts/dashboard-data.js?v=20261104-funding"></script>
+<script src="scripts/dashboard-data.js?v=20261216-provisions"></script>
 <script src="scripts/dashboards.js?v=20261210-performance"></script>
 <link rel="stylesheet" href="scripts/dashboards.css?v=20260921-readable">
 <script src="scripts/access-control.js?v=20261207-benfeitorias"></script>
@@ -4117,7 +4117,7 @@ textarea.fi::placeholder{color:var(--muted);font-size:14px}
 <link rel="stylesheet" href="scripts/platform-usability.css?v=20261009-faithful">
 <script defer src="scripts/platform-usability.js?v=20260922-1"></script>
 <script defer src="vendor/pdf-lib/pdf-lib.min.js?v=1.17.1"></script>
-<script defer src="scripts/obra-finance-report.js?v=20261130-2"></script>
+<script defer src="scripts/obra-finance-report.js?v=20261216-provisions"></script>
 <script defer src="scripts/payment-bundle.js?v=20261118-save-performance"></script>
 <script>
 
@@ -5070,6 +5070,7 @@ function filteredPaymentRows(o,advanced=true){
   if(pagFiltro==="pagos")rows=rows.filter(r=>r.p.st==="PAGO");
   else if(pagFiltro==="atraso")rows=rows.filter(r=>isAtraso(r.p));
   else if(pagFiltro==="pend")rows=rows.filter(r=>isPagamentoPendente(r.p));
+  else if(pagFiltro==="provisoes")rows=rows.filter(r=>DashboardData.isPaymentProvision(r.p));
   if(pagDe)rows=rows.filter(r=>r.p.venc&&normalizeDateISO(r.p.venc)>=pagDe);
   if(pagAte)rows=rows.filter(r=>r.p.venc&&normalizeDateISO(r.p.venc)<=pagAte);
   const q=pagBusca.trim().toLowerCase();
@@ -5095,7 +5096,7 @@ async function exportCSV(){
     const h=['Beneficiario','Referencia','Notas fiscais','Tipo de custo','Contrato','Forma de pagamento','Pagante','Valor (R$)','Vencimento','Status','Documento fiscal','Ticket'];
     const esc=v=>{let t=String(v??'');if(/^[=+@\-\t\r]/.test(t))t="'"+t;return '"'+t.replace(/"/g,'""')+'"';};
     const csv='\uFEFF'+[h.map(esc).join(';'),...rows.map(({p})=>[
-      p.ben,p.ref,paymentNfNumberLabel(p),p.tipoCusto||'',(o.contratos||[]).find(c=>c.seq===p.contratoSeq)?.nome_contr||'',p.pagForma||'A_VISTA',p.pagn,(Number(p.v)||0).toFixed(2).replace('.',','),fmtD(p.venc),p.st,p.nfTipo||'',p.ticketRaiz||''
+      p.ben,p.ref,paymentNfNumberLabel(p),p.tipoCusto||'',(o.contratos||[]).find(c=>c.seq===p.contratoSeq)?.nome_contr||'',p.pagForma||'A_VISTA',p.pagn,(Number(p.v)||0).toFixed(2).replace('.',','),fmtD(p.venc),DashboardData.isPaymentProvision(p)?'PROVIS\u00c3O':p.st,p.nfTipo||'',p.ticketRaiz||''
     ].map(esc).join(';'))].join('\r\n');
     const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');
     a.href=url;a.download=o.nome.replace(/[^a-zA-Z0-9-]/g,'-')+'-pagamentos.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -5801,7 +5802,7 @@ function calcInvestStats(o){
 
     if(p.st==='PAGO'&&(p.escopoFin||'obra')==='obra')stats[p.pagn].utilizado+=p.v;
 
-    else if((p.st==='PENDENTE'||p.st==='ATRASADO')&&(p.escopoFin||'obra')==='obra')stats[p.pagn].pendente+=p.v;
+    else if(isPagamentoPendente(p)&&(p.escopoFin||'obra')==='obra')stats[p.pagn].pendente+=p.v;
 
     stats[p.pagn].pagamentos.push(p);
 
@@ -5958,7 +5959,7 @@ function isAtraso(p){return DashboardData.paymentState(p)==="overdue";}
 
 function diasAtraso(p){const d=dateObj(p.venc);return d?Math.floor((HOJE-d)/86400000):0;}
 
-function pagStatus(p){return isAtraso(p)?"ATRASADO":p.st;}
+function pagStatus(p){return DashboardData.isPaymentProvision(p)?"Provis\u00e3o":isAtraso(p)?"ATRASADO":p.st;}
 
 function isPagamentoCancelado(p){
   const st=String(p&&p.st||'').trim().toUpperCase();
@@ -5967,7 +5968,7 @@ function isPagamentoCancelado(p){
 
 function isPagamentoPendente(p){
   const st=String(p&&p.st||'').trim().toUpperCase();
-  return st==='PENDENTE'||st==='ATRASADO';
+  return (st==='PENDENTE'||st==='ATRASADO')&&!DashboardData.isPaymentProvision(p);
 }
 
 function allAtrasos(){const r=[];obras.forEach(o=>o.pag.forEach((p,i)=>{if(isAtraso(p))r.push({o,p,i});}));return r.sort((a,b)=>diasAtraso(b.p)-diasAtraso(a.p));}
@@ -7088,7 +7089,7 @@ function renderGeral(){
 
   const tc=obras.reduce((a,o)=>a+contratadoTotal(o),0),ta=obras.reduce((a,o)=>a+o.aportado,0),tpObra=obras.reduce((a,o)=>a+pagoObraOficial(o),0),tpExtra=obras.reduce((a,o)=>a+pagoExtra(o),0),tp=tpObra+tpExtra;
   const pagamentos=[];obras.forEach(o=>(o.pag||[]).forEach((p,i)=>pagamentos.push({o,p,i})));
-  const pend=pagamentos.filter(x=>x.p.st==='PENDENTE');
+  const pend=pagamentos.filter(x=>x.p.st==='PENDENTE'&&isPagamentoPendente(x.p));
   const atr=allAtrasos();
   const pendTotal=pend.reduce((a,x)=>a+(+x.p.v||0),0);
   const atrTotal=atr.reduce((a,x)=>a+(+x.p.v||0),0);
@@ -14264,9 +14265,12 @@ function renderPag(){const o=cur;
 
   const fb=(f,l)=>`<button class="chip ${pagFiltro===f?'active':''}" onclick="setPagFiltro('${f}')">${l}</button>`;
   const tp=sumPago(rows),tpe=sumPend(rows);
+  const tprov=DashboardData.sum(rows.filter(r=>DashboardData.isPaymentProvision(r.p)),r=>r.p.v);
+  const hasProvisions=(isObra?allObra:allExtra).some(r=>DashboardData.isPaymentProvision(r.p));
 
   // Row expansível
   const expandableRow=({p,i})=>{
+    const provisao=DashboardData.isPaymentProvision(p);
     p={...p,...paymentReferenceParts(p)};
     if(paymentDocsAreLoaded(p))hydratePaymentDocs(p);
     const atr=isAtraso(p);
@@ -14277,7 +14281,7 @@ function renderPag(){const o=cur;
     const cVinc=p.contratoSeq?o.contratos.find(c=>c.seq===p.contratoSeq):null;
     const compraLink=paymentCompraLink(p);
     const tc=getTipoCusto(p);
-    const markBtn=(p.st==='PENDENTE'||atr)?`<button onclick="event.stopPropagation();marcarPagoLista(${o.id},${i})" class="btn btn-sm" style="background:var(--ok-bg);color:var(--ok);border-color:var(--ok);font-size:14px">✓ Marcar pago</button>`:'';
+    const markBtn=!provisao&&(p.st==='PENDENTE'||atr)?`<button onclick="event.stopPropagation();marcarPagoLista(${o.id},${i})" class="btn btn-sm" style="background:var(--ok-bg);color:var(--ok);border-color:var(--ok);font-size:14px">✓ Marcar pago</button>`:'';
 
     const docsN=paymentQuickDocsCount(p);
     const docsLabel=paymentDocsAreLoaded(p)?paymentDocsLabel(p):(p.ticketRaiz?'carregar arquivos':'');
@@ -14290,16 +14294,16 @@ function renderPag(){const o=cur;
           ${p.emissao?`<div><div style="font-size:14px;color:var(--muted);text-transform:uppercase;font-weight:700;letter-spacing:.4px;margin-bottom:3px">Emissão da nota</div><div style="font-size:14px">🗒 ${fmtD(p.emissao)}</div></div>`:''}
           ${p.venc?`<div><div style="font-size:14px;color:var(--muted);text-transform:uppercase;font-weight:700;letter-spacing:.4px;margin-bottom:3px">Previsão de pagamento</div><div style="font-size:14px">📅 ${fmtD(p.venc)}</div></div>`:''}
           ${p.pagaEm&&p.st==='PAGO'?`<div><div style="font-size:14px;color:var(--muted);text-transform:uppercase;font-weight:700;letter-spacing:.4px;margin-bottom:3px">Pago em</div><div style="font-size:14px;color:var(--ok);font-weight:600">✓ ${fmtD(p.pagaEm)}</div></div>`:''}
-          ${PaymentFunding.detail(p,fmt)}${p.pagn?`<div><div style="font-size:14px;color:var(--muted);text-transform:uppercase;font-weight:700;letter-spacing:.4px;margin-bottom:3px">Pago por</div><div style="font-size:14px">👤 ${p.pagn}</div></div>`:''}
+          ${PaymentFunding.detail(p,fmt)}${p.pagn?`<div><div style="font-size:14px;color:var(--muted);text-transform:uppercase;font-weight:700;letter-spacing:.4px;margin-bottom:3px">${provisao?'Pagante previsto':'Pago por'}</div><div style="font-size:14px">👤 ${p.pagn}</div></div>`:''}
           ${cVinc?`<div><div style="font-size:14px;color:var(--muted);text-transform:uppercase;font-weight:700;letter-spacing:.4px;margin-bottom:3px">Contrato vinculado</div><button onclick="event.stopPropagation();goToContract(${cVinc.seq})" style="font-size:14px;color:var(--info);background:var(--info)12;border:1px solid var(--info)33;border-radius:8px;padding:3px 10px;cursor:pointer;font-family:inherit;font-weight:600;text-align:left">📋 ${cVinc.nome_contr||cVinc.forn} →</button></div>`:''}
           ${p.nfTipo?`<div><div style="font-size:14px;color:var(--muted);text-transform:uppercase;font-weight:700;letter-spacing:.4px;margin-bottom:3px">Documento fiscal</div><div style="font-size:14px">${escHtml(paymentNfNumberLabel(p)||paymentDocKindPretty('',p.nfTipo)||p.nfTipo)}</div></div>`:''}
           ${p.ticketRaiz?`<div><div style="font-size:14px;color:var(--muted);text-transform:uppercase;font-weight:700;letter-spacing:.4px;margin-bottom:3px">Ticket Raiz</div><div style="font-size:14px;font-family:Geist,sans-serif;font-weight:700;color:var(--brand-text)">TR ${p.ticketRaiz}</div></div>`:''}${compraLink?`<div><div style="font-size:14px;color:var(--muted);text-transform:uppercase;font-weight:700;letter-spacing:.4px;margin-bottom:3px">Compra vinculada</div><div style="font-size:14px;font-family:Geist,sans-serif;font-weight:800;color:var(--brand-text)">TR ${escHtml(compraLink.tr||compraLink.zeev_id||'')}</div>${compraLink.ticket_link?`<a href="${escHtml(compraLink.ticket_link)}" target="_blank" rel="noopener" style="display:inline-block;margin-top:3px;font-size:14px;color:var(--accent);font-weight:800">Visualizar compra</a>`:''}</div>`:''}${p.obs?`<div style="grid-column:1/-1"><div style="font-size:14px;color:var(--muted);text-transform:uppercase;font-weight:700;letter-spacing:.4px;margin-bottom:3px">Observações</div><div style="font-size:14px;color:var(--ink)">${p.obs}</div></div>`:''}${p.itens&&p.itens.length&&!PaymentBundle.invoices(p).some(n=>n.items?.length)?`<div style="grid-column:1/-1;margin-top:8px"><div style="font-size:14px;color:var(--muted);text-transform:uppercase;font-weight:700;letter-spacing:.4px;margin-bottom:5px">Itens da Nota (${p.itens.length})</div><div style="overflow-x:auto"><table class="imp-itens-tbl"><thead><tr><th>#</th><th>Descrição</th><th style="text-align:right">Qtd</th><th>Un</th><th style="text-align:right">Total</th></tr></thead><tbody>${p.itens.map((it,ii)=>`<tr><td style="color:var(--muted);text-align:center;width:24px">${ii+1}</td><td>${escHtml(it.descricao||'—')}</td><td style="text-align:right;white-space:nowrap">${it.quantidade!=null?parseFloat(it.quantidade).toLocaleString('pt-BR',{maximumFractionDigits:4}):'—'}</td><td style="color:var(--muted)">${escHtml(it.unidade||'—')}</td><td style="text-align:right;font-weight:600;white-space:nowrap">R$ ${it.valor_total!=null?parseFloat(it.valor_total).toLocaleString('pt-BR',{minimumFractionDigits:2}):'—'}</td></tr>`).join('')}</tbody></table></div></div>`:''}
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:12px;border-top:1px solid var(--line)">
-          ${p.nfDoc?`<button class="btn btn-sm" onclick="event.stopPropagation();PaymentBundle.open(${o.id},${i})">Ver nota / boleto</button>`:`<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();anexarNF(${o.id},${i})">Anexar nota / boleto</button>`}
-          ${p.compDoc?`<button class="btn btn-sm" onclick="event.stopPropagation();openPaymentDocsModal(${o.id},${i},true)">🧾 Comprovantes</button>`:`<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();anexarComp(${o.id},${i})">🧾 Anexar comprovante</button>`}
+          ${provisao?'':p.nfDoc?`<button class="btn btn-sm" onclick="event.stopPropagation();PaymentBundle.open(${o.id},${i})">Ver nota / boleto</button>`:`<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();anexarNF(${o.id},${i})">Anexar nota / boleto</button>`}
+          ${provisao?'':p.compDoc?`<button class="btn btn-sm" onclick="event.stopPropagation();openPaymentDocsModal(${o.id},${i},true)">🧾 Comprovantes</button>`:`<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();anexarComp(${o.id},${i})">🧾 Anexar comprovante</button>`}
           <button class="btn btn-sm" onclick="event.stopPropagation();openPaymentDocsModal(${o.id},${i})">Arquivos</button>
-          ${AccessControl.canEdit()?`<button class="btn btn-sm" onclick="event.stopPropagation();PaymentBundle.reprocess(${o.id},${i})">Reler NF</button>`:''}
+          ${!provisao&&AccessControl.canEdit()?`<button class="btn btn-sm" onclick="event.stopPropagation();PaymentBundle.reprocess(${o.id},${i})">Reler NF</button>`:''}
           ${markBtn}
           <div style="margin-left:auto;display:flex;gap:8px">
             <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();openPagModal(${i})">✎ Editar</button>
@@ -14320,7 +14324,9 @@ function renderPag(){const o=cur;
     var _bcNF=brandColor(_nfMarca);var _blNF=brandLight(_nfMarca);
     var _nfPill='display:inline-flex;align-items:center;gap:4px;font-size:14px;font-weight:700;padding:2px 10px;border-radius:20px;cursor:pointer;font-family:inherit;border:1.5px solid '+_bcNF+'70;color:'+_bcNF+';background:'+_blNF+';';
     var _nfInteg='';
-    if(p.nfDoc){
+    if(provisao){
+      _nfInteg='<span class="badge b-neutral">Or&ccedil;amento</span>';
+    }else if(p.nfDoc){
       // Arquivo anexado — sempre mostra botão de visualizar (com ou sem número)
       _nfInteg='<button onclick="event.stopPropagation();viewFile(obras.find(x=>x.id==='+o.id+').pag['+i+'].nfDoc)" style="'+_nfPill+'">&#128196; '+(_nfLabel||p.nfNum||'NF')+'</button>';
     }else if(_nfLabel){
@@ -14339,7 +14345,7 @@ function renderPag(){const o=cur;
     var _pagante=p.pagn&&p.pagn!=='—'?('<span style="font-size:14px;color:var(--muted)">&#128100; '+p.pagn+'</span>'):'';
     // ── Botões do bloco direito: Comp + Editar + Excluir ─────────────────────
     var _bs='display:inline-flex;align-items:center;gap:3px;font-size:14px;font-weight:600;padding:4px 10px;border-radius:6px;cursor:pointer;font-family:inherit;border:1px solid;';
-    var _btnComp=p.compDoc
+    var _btnComp=provisao?'':p.compDoc
       ?('<button class="payment-icon-action" title="Ver comprovantes" aria-label="Ver comprovantes" onclick="event.stopPropagation();openPaymentDocsModal('+o.id+','+i+',true)" style="'+_bs+'color:var(--ok);background:var(--ok)10;border-color:var(--ok)40"><span class="menu-icon" style="--menu-icon:url(\'/assets/icons/lucide/receipt-text.svg\')" aria-hidden="true"></span></button>')
       :('<button class="payment-icon-action" title="Anexar comprovante" aria-label="Anexar comprovante" onclick="event.stopPropagation();anexarComp('+o.id+','+i+')" style="'+_bs+'color:var(--muted);background:var(--surface-2);border-color:var(--line)"><span class="menu-icon" style="--menu-icon:url(\'/assets/icons/lucide/receipt-text.svg\')" aria-hidden="true"></span></button>');
     var _btnDocs=(docsN||p.ticketRaiz)
@@ -14367,7 +14373,7 @@ function renderPag(){const o=cur;
       +'<div style="display:flex;flex-direction:column;align-items:flex-end;gap:7px;min-width:0">'
       // Caixinha de status À ESQUERDA do valor, na mesma linha
       +'<div class="payment-amount-status" style="display:flex;align-items:center;gap:8px;justify-content:flex-end;flex-wrap:wrap">'
-      +(p.st==='PAGO'
+      +(provisao?'<span class="badge b-neutral">Provis&atilde;o sem cobran&ccedil;a</span>':p.st==='PAGO'
         ?'<div style="background:#E8F5E9;color:#2E7D32;border:1px solid #A5D6A7;border-radius:8px;padding:4px 10px;font-size:14px;font-weight:700;white-space:nowrap">&#10003; Pago'+(p.pagaEm?' em '+fmtD(p.pagaEm):'')+'</div>'
         :cancelado?'<div class="payment-cancelled-status">Cancelado</div>':(atr
           ?'<div style="background:#FFEBEE;color:#C62828;border:1px solid #EF9A9A;border-radius:8px;padding:4px 10px;font-size:14px;font-weight:700;white-space:nowrap">&#9888; Venceu em '+fmtD(p.venc)+'</div>'
@@ -14395,7 +14401,8 @@ function renderPag(){const o=cur;
 
     <div style="display:flex;gap:6px;align-items:center;margin-left:8px">
       ${tp>0?`<span style="font-size:14px;font-weight:700;color:var(--ok)">Pago: ${fmt(tp)}</span>`:''}
-      ${tpe>0?`<span style="font-size:14px;font-weight:700;color:var(--warn)">Pendente: ${fmt(tpe)}</span>`:''}
+      ${tpe>0?`<span style="font-size:14px;font-weight:700;color:var(--warn)">A pagar: ${fmt(tpe)}</span>`:''}
+      ${tprov>0?`<span style="font-size:14px;font-weight:700;color:var(--muted)">Provis&otilde;es: ${fmt(tprov)}</span>`:''}
     </div>
     <div style="flex:1"></div>
     <input class="fi" id="pag-busca" style="flex:1;min-width:140px;max-width:220px;padding:7px 11px;font-size:14px" aria-label="Buscar pagamentos" placeholder="Fornecedor, descrição, NF ou TR" value="${pagBusca.replace(/"/g,'&quot;')}" oninput="setPagBusca(this.value)">
@@ -14403,6 +14410,7 @@ function renderPag(){const o=cur;
   </div>
   <div class="payment-status-filters">
     ${fb("todos","Todos")} ${fb("pagos","✓ Pagos")} ${fb("pend","⏳ Pendentes")} ${fb("atraso","⚠ Atraso")}
+    ${hasProvisions||pagFiltro==="provisoes"?fb("provisoes","Provis&otilde;es"):''}
     <label class="payment-date-field payment-date-start"><span>Vencimento de</span><input class="fi" type="date" style="width:145px;padding:5px 9px;font-size:14px" value="${pagDe}" onchange="setPagDe(this.value)" title="Vencimento inicial" aria-label="Vencimento inicial"></label>
     <label class="payment-date-field"><span>Vencimento até</span><input class="fi" type="date" style="width:145px;padding:5px 9px;font-size:14px" value="${pagAte}" onchange="setPagAte(this.value)" title="Vencimento final" aria-label="Vencimento final"></label>
   </div>
@@ -17310,6 +17318,7 @@ async function deletePaymentRow(o,p){
 async function markPaymentPaid(oid,i){
   if(!AccessControl.canEdit()){toast('Sem permissao para esta operacao.');return;}
   const o=obras.find(x=>x.id===oid),p=o?.pag?.[i];if(!p||p.st==='PAGO')return;
+  if(DashboardData.isPaymentProvision(p)){toast('Provisao sem cobranca. Registre a nota como pagamento separado.');return;}
   const raw=prompt('Data do pagamento (DD/MM/AAAA):',fmtD(new Date().toLocaleDateString('sv-SE')));
   if(raw===null)return;
   const dt=normalizeDateISO(raw.trim());

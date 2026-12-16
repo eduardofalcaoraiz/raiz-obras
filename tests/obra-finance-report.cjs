@@ -16,6 +16,14 @@ assert.equal(data.groups[1][2].pending,0);
 assert.equal(data.groups[2][2].pending,5000);
 assert.deepEqual(data.rows.map(x=>x.ben),['A','B']);
 assert.equal(data.sources.reduce((s,[,v])=>s+v.paid,0),data.total.paid);
+const manchester=report.build({pag:[
+ {st:'PENDENTE',ref:'PROVIS\u00c3O SEM COBRAN\u00c7A | item 4',nf_tipo:'OR\u00c7AMENTO - COBRAR NF',v:203141.19,pagn:'Hashimoto'},
+ {st:'PENDENTE',ref:'PROVIS\u00c3O SEM COBRAN\u00c7A | item 3',nf_tipo:'OR\u00c7AMENTO - COBRAR NF',v:32525.05,pagn:'Hashimoto'},
+ {st:'PENDENTE',nfNum:'89879',v:2629.74,venc:'2026-12-21',pagn:'WMJ'},
+ {st:'PAGO',v:238255.81,pagn:'Novo Horizonte'},
+]},base);
+assert.deepEqual(manchester.total,{paid:23825581,pending:262974});
+assert.deepEqual(manchester.sources.map(([name])=>name),['Novo Horizonte','WMJ']);
 const linkedReport=report.build({investimento_disponivel:1000,construtoras:[{seq:1,nome:'Principal'}],pag:[
  {ben:'Duas referencias',v:10,st:'PAGO',construtora_seq:1,contrato_seq:2,paga_em:'2026-10-10'},
  {ben:'Construtora',v:20,st:'Quitado',construtora_seq:1,paga_em:'2026-11-01'},

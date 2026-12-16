@@ -1,5 +1,6 @@
 const assert=require('node:assert/strict'),fs=require('fs'),vm=require('vm');
 const F=require('./payment-funding.js');
+const D=require('./dashboard-data.js');
 const fresh={nfTipo:'Sem nota',escopoFin:'obra',st:'PENDENTE',v:90,pagn:''};
 F.applyPolicy({id:7},fresh);assert.equal(fresh.pagn,'DAVELINO IMOVEIS LTDA');assert.equal(fresh.st,'PENDENTE');assert.equal(fresh.funding[0].percent,50);
 const extra={nfTipo:'Sem nota',escopoFin:'extra',pagn:'Escola'};F.applyPolicy({id:7},extra);assert.equal(extra.pagn,'Escola');assert.equal(extra.funding,undefined);
@@ -17,10 +18,10 @@ const parts=F.allocatedPayments({pag:[p]});assert.equal(parts.length,2);assert.e
 const html=fs.readFileSync(require('path').join(__dirname,'../index.html'),'utf8');
 for(const m of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g))if(m[1].trim())new vm.Script(m[1]);
 const stats=html.slice(html.indexOf('function calcInvestStats(o)'),html.indexOf('// Retorna saldo disponível'));
-const ctx={PaymentFunding:F,_isInvestidorExternoPagador:()=>true};vm.createContext(ctx);vm.runInContext(stats,ctx);
+const pendingHelper=html.match(/function isPagamentoPendente\(p\)\{[\s\S]*?\n\}/)[0];
+const ctx={PaymentFunding:F,DashboardData:D,_isInvestidorExternoPagador:()=>true};vm.createContext(ctx);vm.runInContext(pendingHelper+'\n'+stats,ctx);
 const s=ctx.calcInvestStats({aportes:[],pag:[p,{...p,st:'PENDENTE',v:60}]});
 assert.equal(s.length,2);for(const r of s){assert.equal(r.utilizado,50);assert.equal(r.pendente,30);}
-const D=require('./dashboard-data.js');
 const inv=D.investors([{id:7,pag:[p],aportes:[]}],[],()=>true);
 assert.equal(inv.paid,100);assert.equal(inv.rows.length,2);assert.ok(inv.rows.every(r=>r.paid===50));
 console.log('Funding allocation, conservation, validation, investor totals, dashboard and inline syntax: PASS');

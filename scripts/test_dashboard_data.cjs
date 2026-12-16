@@ -30,6 +30,21 @@ test('Ledger distinguishes amounts, statuses and real payment dates',()=>{
  const s=D.ledger([{st:'PAGO',v:10,venc:'2026-01-01'},{st:'PAGO',v:20,pagaEm:'2026-02-01'},{st:'ATRASADO',v:30,venc:'2026-09-01'},{st:'PENDENTE',v:40},{st:'CANCELADO',v:100},{st:'PENDENTE',v:null,venc:'2026-09-17'}].map(entry),today);
  assert.equal(s.paidValue,30);assert.equal(s.openValue,70);assert.equal(s.overdueValue,30);assert.equal(s.undatedValue,40);assert.equal(s.unknown.length,1);assert.equal(s.paidWithoutDate.length,1);assert.deepEqual(s.timeline,[{label:'2026-02',value:20,count:1}]);
 });
+test('Explicit unbilled provisions stay in the ledger but outside payment balances',()=>{
+ const provision={st:'PENDENTE',nfTipo:'OR\u00c7AMENTO - COBRAR NF',ref:'PROVIS\u00c3O SEM COBRAN\u00c7A | corte e dobra',pagn:'Hashimoto'};
+ const prep={...provision,ref:'PROVIS\u00c3O SEM COBRAN\u00c7A | pr\u00e9-montagem',v:203141.19};
+ const cutting={...provision,v:32525.05};
+ const bill={st:'PENDENTE',nfTipo:'NFS-e',nfNum:'89879',v:2629.74,venc:'2026-12-21',pagn:'WMJ'};
+ const o={...work,pag:[prep,cutting,bill,{st:'PAGO',v:238255.81}]};
+ const l=D.project(o,'2026-12-16').ledger;
+ assert.equal(l.openValue,2629.74);
+ assert.equal(l.paidValue,238255.81);
+ assert.deepEqual(l.rows.filter(r=>r.state==='provision').map(r=>r.value),[203141.19,32525.05]);
+ assert.equal(D.investors([o],[],()=>true,'2026-12-16').pending,2629.74);
+ for(const change of [{ref:'Orcamento'},{venc:bill.venc},{nfTipo:'Boleto'},{nfNum:'89879'},{compDoc:{name:'comprovante.pdf'}},{pagaEm:'2026-12-16'}]){
+  assert.equal(D.isPaymentProvision({...provision,...change}),false);
+ }
+});
 test('Project scopes do not spend the contract twice or allocate legacy to months',()=>{
  const s=D.project({...work,pag:[{st:'PAGO',v:200,escopoFin:'obra'},{st:'PAGO',v:90,escopoFin:'extra'},{st:'PENDENTE',v:100,escopoFin:'obra'},{st:'PENDENTE',v:40,escopoFin:'extra'}]},today);
  assert.equal(s.contract,1100);assert.equal(s.paid,200);assert.equal(s.paidExtra,90);assert.equal(s.openExtra,40);assert.equal(s.projected,800);

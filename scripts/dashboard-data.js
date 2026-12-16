@@ -13,11 +13,17 @@
  }
  const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
  const days=(a,b)=>Math.round((Date.parse(b+'T12:00:00Z')-Date.parse(a+'T12:00:00Z'))/86400000);
+ function isPaymentProvision(p){
+  if(!p||!/^provisao sem cobranca\s*\|/.test(norm(String(p.ref??'').trimStart().slice(0,64))))return false;
+  return norm(p.st)==='pendente'&&['','sem nota','orcamento - cobrar nf'].includes(norm(p.nfTipo??p.nf_tipo))
+   &&![p.venc,p.nfNum,p.nf_num,p.pagaEm,p.paga_em,p.compDoc,p.comp_doc_path].some(v=>String(v??'').trim());
+ }
  function paymentState(p,asOf=today()){
   const st=norm(p.st),due=date(p.venc);
   if(['pago','quitado'].includes(st))return 'paid';
   if(['cancelado','rejeitado','reprovado'].includes(st))return 'cancelled';
   if(!['pendente','atrasado'].includes(st))return 'unclassified';
+  if(isPaymentProvision(p))return 'provision';
   if(!due)return 'undated';
   return due<asOf?'overdue':due===asOf?'today':'upcoming';
  }
@@ -123,6 +129,6 @@
   const rows=units.map(u=>{const docs=Object.values(u.docs||{}).flatMap(v=>Array.isArray(v)?v:[]);return {unit:u,count:docs.length,folders:Object.values(u.docs||{}).filter(v=>Array.isArray(v)&&v.length).length};});
   return {rows,count:rows.reduce((s,r)=>s+r.count,0),covered:rows.filter(r=>r.count>0).length,missing:rows.filter(r=>!r.count).length};
  }
- root.DashboardData={norm,amount,sum,round,ratio,date,today,days,paymentState,ledger,entries,project,portfolio,capex,investors,suppliers,phases,properties,documents};
+ root.DashboardData={norm,amount,sum,round,ratio,date,today,days,isPaymentProvision,paymentState,ledger,entries,project,portfolio,capex,investors,suppliers,phases,properties,documents};
  if(typeof module==='object'&&module.exports)module.exports=root.DashboardData;
 })(typeof window==='undefined'?globalThis:window);
